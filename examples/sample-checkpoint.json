@@ -1,5 +1,5 @@
 {
-  "v": 1,
+  "v": 2,
   "g": "Design logo",
   "p": [
     {
@@ -15,9 +15,10 @@
       "v": { "type": "artifact", "paths": ["sketch.png"], "checks": ["exists"] }
     }
   ],
+  "rev": 7,
   "cs": "c2",
   "c": [
-    { "id": "c1", "e": "Analyzed 5 competitors; research notes filed", "l": "ev.log:1-3" }
+    { "id": "c1", "e": "Analyzed 5 competitors; research notes filed", "l": "ev:1-3", "src": "engine" }
   ],
   "sp": "c2 needs color feedback from the user",
   "s": "Logo in progress. Research done (see ev.log). Next: sketch, easy→hard.",

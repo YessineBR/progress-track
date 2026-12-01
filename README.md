@@ -16,11 +16,11 @@ npx skills add <owner>/progress-track --skill progress-track -g
 # manual fallback: copy skills/progress-track/ into .agents/skills/progress-track/
 ```
 
-## How it works — load → work → verify → save
+## How it works — brief → execute one → check/verify → save
 
 ```
-load → execute one NOT STARTED checkpoint (easiest→hardest)
-      → run that checkpoint's "v" verification
+brief → execute one NOT STARTED checkpoint (easiest→hardest)
+      → run that checkpoint's "v" verification (check / verify)
       → save with evidence
       → repeat or stop
 ```
@@ -37,16 +37,24 @@ python .agents/skills/progress-track/checkpoint.py verify --paths logo.png
 python .agents/skills/progress-track/checkpoint.py save --input /tmp/cp-save.json
 ```
 
-Done requires evidence. Unverified DONE is rejected (downgraded to `in_progress`
-with a warning). Unresolvable record/reality mismatch is reported and asked,
+Done requires evidence. Unverified DONE is rejected (downgraded to `done_unverified`
+with a warning); only `src:engine` or `src:user` evidence keeps a step `done`. Unresolvable record/reality mismatch is reported and asked,
 never papered over. Stop only on user instruction, plan completion,
 unresolvable mismatch, or verification failure.
+
+## Provenance & gates
+
+Every evidence line is `src:engine` (check/verify ran it), `src:agent`
+(agent-asserted), or `src:user` (approve). Only the first two survive as
+`done` — agent-only evidence downgrades to `done_unverified`. `save --if-rev N`
+is a CAS guard; `restore --to TIMESTAMP` rolls back to a snapshot; `doctor`
+validates + optionally repairs state.
 
 ## What's in the box
 
 - `skills/progress-track/SKILL.md` — the skill (spec-compliant, full protocol)
-- `skills/progress-track/checkpoint.py` — the engine (init / load / save / verify / status)
-- `tests/` — 27 tests, stdlib unittest, no deps
+- `skills/progress-track/checkpoint.py` — the engine (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / evidence)
+- `tests/` — 50 tests, stdlib unittest, no deps
 - `examples/` — one example per domain + a harness integration gate
 - `MIGRATION.md` — from old `docs/progress.md` to the new engine
 - `docs/ARCHITECTURE.md` — the state engine and why it survives compaction

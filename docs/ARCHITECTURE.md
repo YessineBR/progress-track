@@ -9,11 +9,15 @@ plan state and travels inside the skill bundle.
 ```
 <workspace>/
   .agent/
-    cp.json      # current checkpoint state (compact, atomic write)
-    mf.json      # file manifest: path -> { s: size, m: mtime, h: hash16 }
-    ev.log       # append-only evidence log, line-referenced
+    cp.json      # current checkpoint state (compact, atomic write) — v2 schema
+    mf.json      # file manifest: path -> { s: size, m: mtime, h: full sha256,
+                 #                         mns: mtime_ns, mode: full|sampled|legacy }
+    ev.log       # append-only evidence log, line-referenced (ev:N refs)
     history/     # last 10 atomic snapshots (oldest pruned)
-    backup/      # migration / corruption backups
+    backup/      # migration / corruption backups (incl. v1 -> v2)
+    env.json     # runtime receipts (python interpreter, platform, ts)
+    lock/        # mkdir-based advisory lock (pid + ts inside)
+    .gitignore   # contains "*" — everything git-ignored
 ```
 
 `.agent/` is git-ignored; real projects keep their state out of the repo.
@@ -23,28 +27,65 @@ plan state and travels inside the skill bundle.
 - **init** — detect → report → write template or write cp.json (goal+plan) →
   capture baseline manifest → write first `ev.log` entry → snapshot history.
   Idempotent: a second `init` with no flags returns `already_initialized: true`.
+- **brief** — compact ~120-token snapshot for the next turn (goal, current step,
+  counts, next, blocked, wip, manifest warnings). Does NOT carry plan detail.
 - **load** — read + validate cp.json, validate the manifest (size+mtime first,
   re-hash only when they differ), never silently fix. Corrupted `cp.json` →
-  fresh template + preserved backup. Never raises. O(1), <500 tokens.
+  fresh template + preserved backup. Never raises. O(1), <4000 chars by default;
+  `--full` lifts the cap. `ev:N`-style refs are attached to completed entries.
 - **save** — merge goal/plan/current_step/scratchpad/summary, append NEW
-  completions (never duplicates), validate the anti-hallucination gate, append
-  evidence to `ev.log`, atomic-write cp.json + mf.json, snapshot history.
-  O(changed_files).
-- **verify** — self-contained file ground-truth: existence, size, mtime, hash16
-  and matches-manifest, for each path (or all tracked). Optional git HEAD
+  completions (never duplicates), enforce the anti-hallucination gate, append
+  evidence to `ev.log`, run quality gates at plan completion, atomic-write
+  cp.json + mf.json, snapshot history. `--if-rev N` is a CAS guard; mismatch
+  returns `{"ok":false,"err":"conflict"}`. O(changed_files).
+- **verify** — self-contained file ground-truth: existence, size, mtime, full
+  sha256 (down to sampled for big files; `--deep` forces full), and
+  matches-manifest, for each path (or all tracked). Optional git HEAD
   (never required). Deterministic, no LLM, no external tools.
+- **check** — runs a single step's `v` spec: `test` (exit code), `artifact`
+  (exists/contains/width/height/duration/wordcount/size/hash_equals/newer_than
+  plus new `min_width>=` style checks), `approval` (pending). Writes
+  `src:engine` evidence and returns the `ev:N` ref.
+- **approve** — records a `src:user` evidence attestation for an approval step
+  (only the agent/user can attest; agent never self-approves).
+- **begin / reconcile / finish** — wip lifecycle: begin records `wip`,
+  reconcile re-asserts intent without losing the step, finish marks the step
+  `done` and clears `wip` (runs quality gates at plan completion).
+- **next** — returns the next eligible pending step (deps met), ordered by
+  rank then effort (1=highest).
+- **block / unblock** — mark/clear a step blocked with a reason.
+- **track / untrack** — explicitly track paths (shape the manifest's scoped
+  mode; untracked paths still get walked on the first manifest write).
+- **doctor** — validate + (optionally) repair: plan validation, manifest drift,
+  wip sanity, stale lock detection, git warning. Prunes nothing on read.
+- **restore** — roll `cp.json` back to the newest snapshot at or before a target
+  timestamp. Preserves the current state in history.
+- **diff** — compare current state vs a snapshot (defaults: earliest snapshot):
+  status/completed diffs.
+- **evidence** — read evidence lines (with `--seq`, `--step`, `--src`, `--limit`).
+- **status** — one line per checkpoint (plain text, not JSON).
 
 ## Anti-hallucination gate
 
-A plan item with status `done` and no corresponding evidence is downgraded to
-`in_progress` and named in the warnings. Never kept `done` silently.
+A plan item with status `done` needs corresponding `src:engine` evidence
+(test/artifact check or a passing test/command) or `src:user` evidence (for
+approval steps). Agent-only evidence downgrades to `done_unverified` and is
+named in the warnings; `strict_evidence` refuses the save instead. Never kept
+`done` silently.
 
 ## Manifest
 
-- `s` size, `m` mtime (epoch seconds), `h` SHA-256 truncated to 16 hex chars.
+- `s` size, `m` mtime (epoch seconds), `mns` mtime (ns), `h` full 64-hex
+  SHA-256 (or truncated 16 for legacy entries, flagged `mode: legacy`), plus
+  `mode` (`full` / `sampled` / `legacy`).
 - Unchanged files reuse the stored hash; only changed/added files are re-hashed.
+- Files above `policy.big_file_mb` (default 32 MB) are sampled (size + first
+  1 MB + last 1 MB), then flagged `mode: sampled`; `verify --deep` forces full.
 - Missing files keep their entry with the original values so the warning
   (`Missing: x`) persists across saves — never silently dropped.
+- Scoped manifest by default: union of `v.paths` + `wip.paths` + `tracked`
+  (falls back to walking the workspace when empty). `manifest: "all"` walks
+  every file.
 - Deleted-and-recreated files are detected by size+mtime, not by whether a hash
   was stored.
 
@@ -60,18 +101,49 @@ folder. Crash mid-write never corrupts: state writes go through `.tmp` +
 ## CLI contract
 
 ```
-python checkpoint.py init   [--goal G] [--plan-file F] [--policy-file F]
-                           [--migrate-from PATH] [--force] [--workspace DIR]
-python checkpoint.py load   [--workspace DIR]
-python checkpoint.py save   --input F|-   [--workspace DIR]
-python checkpoint.py verify [--paths P [P ...]] [--workspace DIR]
-python checkpoint.py status [--workspace DIR]
+python checkpoint.py init    [--goal G] [--plan-file F] [--policy-file F] [--migrate-from PATH]
+                            [--force] [--allow-exec] [--workspace DIR]
+python checkpoint.py brief   [--workspace DIR]
+python checkpoint.py load    [--full] [--workspace DIR]
+python checkpoint.py save    --input F|- [--if-rev N] [--allow-exec] [--confirm-migrated] [--workspace DIR]
+python checkpoint.py verify  [--paths P [P ...]] [--deep] [--workspace DIR]
+python checkpoint.py status  [--workspace DIR]
+python checkpoint.py check   --step ID [--allow-exec] [--confirm-migrated] [--workspace DIR]
+python checkpoint.py approve --step ID --by NAME [--note "..."] [--workspace DIR]
+python checkpoint.py begin   [--step ID] [--intent "..."] [--workspace DIR]
+python checkpoint.py reconcile [--step ID] [--intent "..."] [--workspace DIR]
+python checkpoint.py finish  [--step ID] [--notes "..."] [--allow-exec] [--confirm-migrated] [--workspace DIR]
+python checkpoint.py next    [--workspace DIR]
+python checkpoint.py block   --step ID --reason "..." [--workspace DIR]
+python checkpoint.py unblock --step ID [--workspace DIR]
+python checkpoint.py track   --paths P ... [--workspace DIR]
+python checkpoint.py untrack --paths P ... [--workspace DIR]
+python checkpoint.py doctor  [--repair] [--workspace DIR]
+python checkpoint.py restore [--to TIMESTAMP] [--workspace DIR]
+python checkpoint.py diff    [--from A] [--to B] [--workspace DIR]
+python checkpoint.py evidence [--seq N] [--step ID] [--src SRC] [--limit N] [--workspace DIR]
+python checkpoint.py --version
 ```
 
 All commands print compact JSON to stdout except `status` (one line per
 checkpoint). Exit 0 on success; nonzero on rejection or error. `init` and
 `save` accept JSON via `--input`/`--plan-file` or stdin (`-`). Runtime state
 lives in `<workspace>/.agent/`, never in the skill folder.
+
+## Exec safety
+
+`test` specs and quality gates run only when BOTH policy `allow_exec` is true
+AND the CLI passes `--allow-exec`. No `shell=True`; cwd = workspace; timeout
+default 300s. Migrated steps (`origin: "migrated"`) require `--confirm-migrated`
+before running.
+
+## Token tiers
+
+`brief` is the default-turn context (~120 tokens: goal, cs, next, blocked,
+counts, rev, wip, warnings). `load` adds active step + plan + last 3 completed
++ more-count (~400 tokens), capped at `policy.max_context_chars` (default 2000).
+`--full` lifts the cap. Completed summaries are dropped oldest-first to keep
+outputs inside the cap.
 
 ## Hard rules the engine enforces
 
@@ -81,16 +153,27 @@ lives in `<workspace>/.agent/`, never in the skill folder.
 4. No fixed git requirement; git output is optional extra evidence.
 5. Re-read everything at the start of every session — never trust conversation
    memory.
+6. `rev` increments every successful save; `--if-rev` is CAS (conflict on
+   mismatch).
+7. `wip` survives a crash and is surfaced in `load`/`next`/`brief`; `finish`
+   clears it.
+8. Only `src:engine` or `src:user` evidence keeps a step `done`; agent-only
+   evidence downgrades to `done_unverified`.
 
 ## Evidence log format
 
 ```
-[1701234560] c1 test {"cmd":"pytest tests/auth","exit":0,"output":"14 passed"}
-[1701234567] c2 artifact {"path":"logo.png","size":245678,"hash":"a1b2c3d4e5f6g7h8"}
+[1][1701234560] c1 test engine {"cmd":"pytest tests/auth","exit":0,"output":"14 passed"}
+[2][1701234567] c2 artifact engine {"path":"logo.png","size":245678}
 ```
 
-Line-numbered, append-only. `c` entries in `cp.json` carry
-`l: "ev.log:A-B"` (or `ev.log:N`) covering that step's lines.
+`[seq][ts] step type src {json}` — append-only, single-line JSON, redacted on
+write (secrets like `sk-…`, `ghp_…`, `AKIA…`, bearer tokens, passwords, API
+keys). Optional `chain: {prev: <16-hex>}` is included for hash-chain
+integrity (`policy.hash_chain`). `c` entries in `cp.json` carry
+`l: "ev:A-B"` (older `ev.log:A-B` also resolves) covering that step's lines.
+`src` is `engine` / `agent` / `user`; only `engine` and `user` keep a step
+`done` without downgrade.
 
 ## Git (optional)
 

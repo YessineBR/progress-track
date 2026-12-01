@@ -32,14 +32,18 @@ Run it with the system Python (or whatever Python 3 the harness has) from the
 project root:
 
     python .agents/skills/progress-track/checkpoint.py load --workspace .
-    python .agents/skills/progress-track/checkpoint.py status --workspace .
-    python .agents/skills/progress-track/checkpoint.py verify --paths logo.png
-    python .agents/skills/progress-track/checkpoint.py save --input /tmp/cp-save.json
+    python .agents/skills/progress-track/checkpoint.py brief --workspace .
+    python .agents/skills/progress-track/checkpoint.py check --step c1  --workspace .
+    python .agents/skills/progress-track/checkpoint.py approve --step c1 --by <user>  --workspace .
+    python .agents/skills/progress-track/checkpoint.py finish --workspace .
 
-Runtime state lives in `<workspace>/.agent/` — never in the skill folder. State
-files: `cp.json` (current state, compact), `mf.json` (file manifest: size/mtime/
-hash), `ev.log` (append-only, line-referenced evidence log), `history/` (last 10
-snapshots), `backup/` (migration/corruption backups).
+Other subcommands: `verify --deep`, `status`, `save --if-rev N`, `next`,
+`block`/`unblock`, `track`/`untrack`, `doctor`, `restore`, `diff`, `evidence`,
+`begin`/`reconcile`, `--version`. Runtime state lives in `<workspace>/.agent/` —
+never in the skill folder. State files: `cp.json` (current state, compact),
+`mf.json` (file manifest: size/mtime/hash + mode), `ev.log` (append-only
+evidence log), `history/` (last 10 snapshots), `backup/` (migration/corruption
+backups), `.gitignore` (git-ignores everything), `env.json` (runtime receipts).
 
 The engine is pure stdlib and deterministic: no git required, no LLM calls, no
 external tools. Git is used only as an optional extra evidence source and is
@@ -96,11 +100,16 @@ stop to wait; record assumptions in `sp` and unverifiable claims in warnings.
 2. Read state; understand goal/plan/current step/warnings.
 3. **Unresolvable record/reality mismatch → report and ask** (per
    `policy.stop_on`).
-4. Execute the next NOT STARTED checkpoint, easiest→hardest, ONE per turn.
-5. Run the checkpoint's `v` verification (tests / artifacts / approval, per the
-   domain). Call `verify --paths <artifacts>` and compare against claims.
-6. Save with evidence — **DONE is rejected without it** (downgraded to
-   `in_progress` + warning, never silently kept).
+4. **WIP loop** (one step at a time): `begin` (records `wip`) → `check` (runs
+   the `v` spec; `test` rides `--allow-exec` + policy; `approval` returns
+   `passed:false` and waits) → `finish`. A crashed agent mid-step loses only
+   the wip, never the record; `reconcile` re-asserts intent without losing
+   the step. Finish marks `done` and clears `wip`.
+5. Execute the next NOT STARTED checkpoint, easiest→hardest, ONE per turn.
+6. Save with evidence — **DONE is rejected without it**. A step marked `done`
+   with only agent evidence is downgraded to `done_unverified` + warning; an
+   approval step needs a `src:user` attestation (approve command) to stay `done`.
+   Never silently kept.
 7. Continue per `policy.auto`; stop only on `policy.stop_on`.
 
 One line per checkpoint in the record; full evidence stays in `ev.log` (and in
@@ -108,8 +117,9 @@ git history when git exists).
 
 ## Hard rules
 
-- **Evidence before DONE.** Never mark done without verification + evidence;
-  never "supposed to pass".
+- **Evidence before DONE.** Only `src:engine` (check/verify) or `src:user`
+  (approve) evidence keeps a step `done`; agent-only evidence downgrades to
+  `done_unverified`. Never "supposed to pass".
 - **Never trust conversation memory** across a compaction — re-read everything at
   session start. The record is the state, not the transcript.
 - **One line per checkpoint in the record.** Full evidence stays in `ev.log`
@@ -121,6 +131,11 @@ git history when git exists).
   mid-write never corrupts the record.
 - **Minimal context (<500 tokens).** Load is the only thing you need to resume;
   restate nothing that `status` or `load` already reports.
+- **Exec safety.** `test` specs run only with `--allow-exec` + policy
+  `allow_exec`; defaults to not permitted. `approve` never self-approves.
+- **State conflicts.** `save --if-rev N` refuses to write on a stale `N`.
+- **Big reads don't bloat context.** Use `brief` (~120 tokens) or `load`
+  (~400) by default; `load --full` only when you need everything.
 - **Domain-agnostic.** The engine never depends on project tools; the `v` spec
   describes the check, the agent performs it.
 - **Git-optional.** Works with or without git; git is extra evidence, never a

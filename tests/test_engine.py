@@ -101,7 +101,7 @@ class TestSaveLoad(Tmp):
             completed=[{"id": "c1", "e": "done"}],
             scratchpad="notes here",
             summary="summary here",
-            evidence=[{"step_id": "c1", "type": "test", "data": {"cmd": "pytest", "exit": 0}}],
+            evidence=[{"step_id": "c1", "type": "test", "data": {"cmd": "pytest", "exit": 0}, "src": "engine"}],
         )
         self.assertTrue(save["ok"], save)
         loaded = self.plugin.load()
@@ -219,13 +219,15 @@ class TestEvidence(Tmp):
         text = self.plugin.ev_file.read_text(encoding="utf-8")
         lines = text.splitlines()
         self.assertEqual(len(lines), 2)  # init entry + 1 evidence line
-        self.assertRegex(lines[1], r"^\[\d+\] c1 test \{")
+        self.assertRegex(lines[1], r"^\[\d+\]\[\d+\] c1 test agent \{")
         # line refs from state point at real lines
         state = self.plugin.load()
         ref = state["c"][0]["l"]
-        self.assertTrue(ref.startswith("ev.log:"), ref)
-        start_line = int(ref.split(":", 1)[1].split("-", 1)[0])
-        self.assertTrue(1 <= start_line <= len(lines), ref)
+        self.assertTrue(ref.startswith("ev:"), ref)
+        start_seq = int(ref.split(":", 1)[1].split("-", 1)[0])
+        self.assertTrue(1 <= start_seq <= len(lines), ref)
+        # refs still parse (old format also resolvable)
+        self.assertIn("ev", ref)
 
 
 class TestVerify(Tmp):
@@ -259,14 +261,14 @@ class TestAntiHallucinationGate(Tmp):
         self.assertTrue(result["ok"])
         self.assertTrue(any("done without evidence" in w for w in (result.get("w") or [])))
         loaded = self.plugin.load()
-        self.assertEqual(loaded["p"][0]["s"], "in_progress")
+        self.assertEqual(loaded["p"][0]["s"], "done_unverified")
 
     def test_done_with_evidence_kept(self):
         self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending"}])
         result = self.plugin.save(
             plan=[{"id": "c1", "d": "D", "s": "done"}],
             completed=[{"id": "c1", "e": "done"}],
-            evidence=[{"step_id": "c1", "type": "test", "data": {"cmd": "pytest", "exit": 0}}],
+            evidence=[{"step_id": "c1", "type": "test", "data": {"cmd": "pytest", "exit": 0}, "src": "engine"}],
         )
         self.assertTrue(result["ok"])
         loaded = self.plugin.load()

@@ -35,6 +35,12 @@ python .agents/skills/progress-track/checkpoint.py init \
 `migrate_from` copies the old record into `.agent/backup/<name>.<timestamp>` and
 keeps the original in place. The original is never edited, deleted, or renamed.
 
+The engine also auto-migrates old `v:1` state files to `v:2` on first load —
+the original is copied to `.agent/backup/cp-v1-<timestamp>.json` and the plan
+keeps its order (new `rank` defaults to plan order, `effort: 3`, `deps: []`,
+and `attempts: 0`). Completed entries are preserved byte-for-byte except for
+the added `src: "agent"` default. `rev` starts at 1 after migration.
+
 ## PATH B — no record, but git exists
 
 ```bash

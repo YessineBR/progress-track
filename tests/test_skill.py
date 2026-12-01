@@ -11,14 +11,15 @@ CHECKPOINT_PY = SKILL_DIR / "checkpoint.py"
 
 # stdlib modules the engine is allowed to import
 STDLIB = {
-    "argparse", "base64", "binascii", "calendar", "collections", "csv", "dataclasses",
-    "datetime", "decimal", "difflib", "email", "fractions", "functools", "getpass",
-    "hashlib", "hmac", "html", "http", "importlib", "ipaddress", "io", "itertools",
-    "json", "logging", "math", "mimetypes", "multiprocessing", "numbers", "operator",
-    "os", "pathlib", "pickle", "platform", "pprint", "random", "re", "shlex",
-    "shutil", "signal", "socket", "sqlite3", "statistics", "string", "subprocess",
-    "sys", "tempfile", "textwrap", "time", "tokenize", "typing", "unittest",
-    "urllib", "uuid", "xml", "xmlrpc", "zipfile", "zoneinfo",
+    "argparse", "base64", "binascii", "calendar", "collections", "contextlib", "csv",
+    "dataclasses", "datetime", "decimal", "difflib", "email", "fnmatch",
+    "fractions", "functools", "getpass", "hashlib", "hmac", "html", "http",
+    "importlib", "ipaddress", "io", "itertools", "json", "logging", "math",
+    "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib",
+    "pickle", "platform", "pprint", "random", "re", "shlex", "shutil", "signal",
+    "socket", "sqlite3", "statistics", "string", "struct", "subprocess", "sys",
+    "tempfile", "textwrap", "time", "tokenize", "typing", "unittest", "urllib",
+    "uuid", "xml", "xmlrpc", "zipfile", "zoneinfo",
 }
 
 
