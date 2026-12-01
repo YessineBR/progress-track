@@ -49,7 +49,7 @@ import sys
 import time
 from pathlib import Path
 
-ENGINE_VERSION = "1.1.1"
+ENGINE_VERSION = "1.1.2"
 SCHEMA = 2
 DEFAULT_POLICY = {
     "auto": True,
@@ -546,6 +546,134 @@ def _is_number(value):
         return True
     except Exception:
         return False
+
+
+# -- activation scaffolding (always-on rule install) ───────────────────────
+#
+# install-rules appends a marker block to the always-on file (AGENTS.md /
+# CLAUDE.md / .cursorrules). It writes OUTSIDE <workspace>/.agent/ — the one
+# intentional exception to the .agent/-only write rule. No engine state is
+# touched; the snippet travels inside the skill folder next to checkpoint.py.
+
+_RULE_MARK_START = "<!-- progress-track:start -->"
+_RULE_MARK_END = "<!-- progress-track:end -->"
+
+_INSTALL_HARNESSES = {
+    "opencode": {
+        "project_file": "AGENTS.md",
+        "global_target": (".config", "opencode", "AGENTS.md"),
+        "snippet": "AGENTS.md.snippet",
+        "global_hint": "~/.config/opencode/AGENTS.md",
+    },
+    "claude": {
+        "project_file": "CLAUDE.md",
+        "global_target": (".claude", "CLAUDE.md"),
+        "snippet": "CLAUDE.md.snippet",
+        "global_hint": "~/.claude/CLAUDE.md",
+    },
+    "cursor": {
+        "project_file": ".cursorrules",
+        "global_target": (".cursor", "rules", "progress-track.mdc"),
+        "snippet": "cursorrules.snippet",
+        "global_hint": "~/.cursor/rules/progress-track.mdc",
+    },
+}
+
+
+def _install_target(harness, workspace, global_scope):
+    """Absolute path of the harness's always-on file."""
+    spec = _INSTALL_HARNESSES[harness]
+    if global_scope:
+        return Path.home() / Path(*spec["global_target"])
+    return Path(workspace) / spec["project_file"]
+
+
+def _load_activation_snippet(harness):
+    """Read the bundled snippet file from the skill folder next to this file."""
+    spec = _INSTALL_HARNESSES[harness]
+    skill_dir = Path(__file__).resolve().parent
+    path = skill_dir / "adapters" / spec["snippet"]
+    text = path.read_text(encoding="utf-8")
+    if text.count(_RULE_MARK_START) != 1 or text.count(_RULE_MARK_END) != 1:
+        raise RuntimeError("snippet markers malformed in " + str(path))
+    return text
+
+
+def _install_rules(workspace, harness="opencode", global_scope=False):
+    """Append the marker block to the harness's always-on file. Idempotent.
+
+    Writes only the target file (and one backup next to it); never touches
+    the engine's state under <workspace>/.agent/.
+    """
+    result = {"ok": False, "harness": harness,
+              "scope": "global" if global_scope else "project",
+              "target": None, "action": None,
+              "backup": None, "w": []}
+    spec = _INSTALL_HARNESSES.get(harness)
+    if spec is None:
+        result["error"] = "unknown harness: " + str(harness)
+        result["w"].append(result["error"])
+        return result
+    try:
+        snippet = _load_activation_snippet(harness)
+    except Exception as e:
+        result["error"] = "snippet unavailable: " + str(e)
+        return result
+
+    target = _install_target(harness, workspace, global_scope)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        result["error"] = "cannot create target directory: " + str(e)
+        return result
+
+    exists = target.is_file()
+    backup_path = None
+    if exists:
+        try:
+            backup_path = target.parent / (target.name + ".bak")
+            shutil.copy2(target, backup_path)
+            result["backup"] = str(backup_path)
+        except Exception as e:
+            result["error"] = "backup failed: " + str(e)
+            return result
+
+    existing = ""
+    if exists:
+        try:
+            existing = target.read_text(encoding="utf-8")
+        except Exception as e:
+            result["error"] = "cannot read target: " + str(e)
+            return result
+
+    n_start = existing.count(_RULE_MARK_START)
+    n_end = existing.count(_RULE_MARK_END)
+    if n_start >= 1 or n_end >= 1:
+        # a marker already exists — leave untouched
+        result["ok"] = True
+        result["target"] = str(target)
+        result["action"] = "already_present"
+        if n_start != 1 or n_end != 1 or existing.find(_RULE_MARK_START) > existing.find(_RULE_MARK_END):
+            result["w"].append("markers present but unbalanced — left untouched")
+        return result
+
+    new_text = existing
+    if new_text.strip() and not new_text.endswith(chr(10)):
+        new_text = new_text + chr(10)
+    if new_text.strip():
+        new_text = new_text + chr(10)  # blank line before the marker block
+    new_text = new_text + snippet
+
+    try:
+        target.write_text(new_text, encoding="utf-8")
+    except Exception as e:
+        result["error"] = "cannot write target: " + str(e)
+        return result
+
+    result["ok"] = True
+    result["target"] = str(target)
+    result["action"] = "created" if not exists else "appended"
+    return result
 
 
 def _detect_cycles(plan):
@@ -2866,6 +2994,12 @@ def _cmd_evidence(args):
     return 0 if result.get("ok") else 2
 
 
+def _cmd_install_rules(args):
+    result = _install_rules(workspace=args.workspace, harness=args.harness, global_scope=args.global_scope)
+    _print_json(result)
+    return 0 if result.get("ok") else 2
+
+
 def _cmd_version(args):
     print(ENGINE_VERSION)
     return 0
@@ -3010,6 +3144,14 @@ def main(argv=None):
     p.add_argument("--to", type=int, default=None)
     p.add_argument("--workspace", default=".")
 
+    # install-rules
+    p = sub.add_parser("install-rules", help="append the activation marker block to the harness's always-on file")
+    p.add_argument("--harness", default="opencode", choices=sorted(_INSTALL_HARNESSES),
+                   help="always-on file to install the block into (default: opencode)")
+    p.add_argument("--global", dest="global_scope", action="store_true",
+                   help="write the global always-on file instead of the project one")
+    p.add_argument("--workspace", default=".", help="project workspace (default: cwd)")
+
     # evidence
     p = sub.add_parser("evidence", help="read evidence lines")
     p.add_argument("--seq", type=int, default=None)
@@ -3029,6 +3171,7 @@ def main(argv=None):
         "track": _cmd_track, "untrack": _cmd_untrack,
         "doctor": _cmd_doctor, "restore": _cmd_restore, "diff": _cmd_diff,
         "history": _cmd_history, "evidence": _cmd_evidence,
+        "install-rules": _cmd_install_rules,
     }
     return handlers[args.cmd](args)
 

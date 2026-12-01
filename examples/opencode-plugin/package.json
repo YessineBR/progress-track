@@ -1,0 +1,15 @@
+{
+  "name": "opencode-plugin-progress-track-gate",
+  "version": "1.0.0",
+  "description": "OpenCode plugin that gates mutating tools until checkpoint load/brief ran this session",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "main": "./index.ts",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "latest"
+  }
+}

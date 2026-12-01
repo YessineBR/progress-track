@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.1.2] — activation scaffolding
+
+### Added
+- `adapters/` ships inside the skill folder: `AGENTS.md.snippet`, `CLAUDE.md.snippet`,
+  `cursorrules.snippet` — always-on activation rules (~10 lines each) carrying one
+  marker block (`<!-- progress-track:start/end -->`).
+- `checkpoint.py install-rules [--harness opencode|claude|cursor] [--global]` — appends
+  the marker block to the harness's always-on file (`AGENTS.md` / `CLAUDE.md` /
+  `.cursorrules`, project scope; `~/.config/opencode/AGENTS.md` / `~/.claude/CLAUDE.md` /
+  `~/.cursor/rules/progress-track.mdc`, `--global`). Backs up the file first, never
+  duplicates a block, and touches only the target file — the one intentional exception
+  to the .agent/-only write rule.
+- `docs/ACTIVATION.md` — the three activation levels (description match, always-on rule,
+  harness hook) stated honestly, plus the claim that a skill cannot force itself to be
+  read: activation must be wired.
+- `examples/opencode-plugin/` — a real OpenCode plugin (server part) that gates
+  mutating tools until `load`/`brief` ran this session, with install instructions.
+- Activation tests (`tests/test_activation.py`): idempotent, backs up, never
+  duplicates, only touches the target file.
+
+### Changed
+- `ENGINE_VERSION` 1.1.1 → 1.1.2.
+
 ## [1.1.1] — release-candidate reliability hardening
 
 ### Added

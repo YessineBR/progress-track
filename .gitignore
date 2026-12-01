@@ -5,3 +5,5 @@ __pycache__/
 .agent/
 .DS_Store
 .serena/
+.agents/
+skills-lock.json

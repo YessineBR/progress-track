@@ -18,6 +18,16 @@ Keep a multi-checkpoint plan moving autonomously — one checkpoint per turn —
 (`<workspace>/.agent/cp.json`) plus the manifest (`mf.json`) and the evidence log (`ev.log`)
 are the ONLY durable state. Conversation memory is never trusted; every session starts by re-reading the record.
 
+## Activation
+
+A skill cannot force itself to be read. It must be **wired** into the harness:
+
+- **Description match** — probabilistic, free, not load-bearing alone.
+- **Always-on rule** — install the marker block inside `AGENTS.md` / `CLAUDE.md` / `.cursorrules` (`checkpoint.py install-rules [--harness opencode|claude|cursor] [--global]`). Strong, survives compaction.
+- **Harness hook** — deterministic, requires integration (e.g. `examples/opencode-plugin/`).
+
+See `docs/ACTIVATION.md`. Do not assume the skill is active from a description alone — first action every session is `load`/`brief`.
+
 ## Engine location & invocation
 
 The engine is bundled next to this file as `checkpoint.py`. After install it lives at

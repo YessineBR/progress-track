@@ -145,6 +145,7 @@ python checkpoint.py restore [--to IDENTIFIER|TIMESTAMP] [--at TIMESTAMP] [--con
 python checkpoint.py history list [--limit N] [--workspace DIR]
 python checkpoint.py diff    [--from A] [--to B] [--workspace DIR]
 python checkpoint.py evidence [--seq N] [--step ID] [--src SRC] [--limit N] [--workspace DIR]
+python checkpoint.py install-rules [--harness opencode|claude|cursor] [--global] [--workspace DIR]
 python checkpoint.py --version
 ```
 
@@ -152,6 +153,12 @@ All commands print compact JSON to stdout except `status` (one line per
 checkpoint). Exit 0 on success; nonzero on rejection or error. `init` and
 `save` accept JSON via `--input`/`--plan-file` or stdin (`-`). Runtime state
 lives in `<workspace>/.agent/`, never in the skill folder.
+
+`install-rules` is the one exception to the .agent/-only write rule: it appends
+a marker block to the harness's always-on file (`AGENTS.md` / `CLAUDE.md` /
+`.cursorrules`, or their global equivalents) and backs it up first. It touches
+only the target file — nothing under `<workspace>/.agent/` is created or modified.
+See `docs/ACTIVATION.md` for the three activation levels.
 
 ## Exec safety
 
