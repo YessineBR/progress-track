@@ -1,0 +1,9 @@
+{
+  "goal": "Write launch post",
+  "plan": [
+    {"id": "c1", "d": "Draft", "s": "pending",
+     "v": {"type": "artifact", "paths": ["copy.md"], "checks": ["exists", "wordcount>=300"]}},
+    {"id": "c2", "d": "Review", "s": "pending",
+     "v": {"type": "approval", "by": "user"}}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "goal": "Design logo",
+  "plan": [
+    {"id": "c1", "d": "Research", "s": "pending",
+     "v": {"type": "artifact", "paths": ["research.md"], "checks": ["exists"]}},
+    {"id": "c2", "d": "Sketch", "s": "pending",
+     "v": {"type": "artifact", "paths": ["sketch.png"], "checks": ["exists"]}}
+  ]
+}

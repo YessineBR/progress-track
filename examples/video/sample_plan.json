@@ -1,0 +1,9 @@
+{
+  "goal": "Edit intro",
+  "plan": [
+    {"id": "c1", "d": "Cut rough", "s": "pending",
+     "v": {"type": "artifact", "paths": ["intro.mp4"], "checks": ["exists", "duration>=10"]}},
+    {"id": "c2", "d": "Grade", "s": "pending",
+     "v": {"type": "approval", "by": "user"}}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "goal": "Add auth",
+  "plan": [
+    {"id": "c1", "d": "Auth core", "s": "pending",
+     "v": {"type": "test", "cmd": "pytest tests/auth", "expect": "exit 0"}},
+    {"id": "c2", "d": "Wire routes", "s": "pending",
+     "v": {"type": "test", "cmd": "pytest tests/routes", "expect": "exit 0"}}
+  ]
+}

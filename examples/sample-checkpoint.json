@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "g": "Design logo",
+  "p": [
+    {
+      "id": "c1",
+      "d": "Research",
+      "s": "done",
+      "v": { "type": "artifact", "paths": ["research.md"], "checks": ["exists"] }
+    },
+    {
+      "id": "c2",
+      "d": "Sketch",
+      "s": "pending",
+      "v": { "type": "artifact", "paths": ["sketch.png"], "checks": ["exists"] }
+    }
+  ],
+  "cs": "c2",
+  "c": [
+    { "id": "c1", "e": "Analyzed 5 competitors; research notes filed", "l": "ev.log:1-3" }
+  ],
+  "sp": "c2 needs color feedback from the user",
+  "s": "Logo in progress. Research done (see ev.log). Next: sketch, easy→hard.",
+  "pol": {
+    "auto": true,
+    "order": "easy_first",
+    "stop_on": ["user_stop", "plan_complete", "unresolvable_mismatch", "verification_failure"],
+    "evidence_required": true
+  },
+  "mf": { "ok": true },
+  "fresh": false,
+  "err": null
+}
