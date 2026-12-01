@@ -41,6 +41,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import shlex
 import struct
 import subprocess
@@ -48,7 +49,7 @@ import sys
 import time
 from pathlib import Path
 
-ENGINE_VERSION = "1.1.0"
+ENGINE_VERSION = "1.1.1"
 SCHEMA = 2
 DEFAULT_POLICY = {
     "auto": True,
@@ -58,7 +59,7 @@ DEFAULT_POLICY = {
     "strict_evidence": False,
     "allow_exec": False,
     "max_attempts": 3,
-    "lock_ttl": 120,
+    "lock_ttl": 900,
     "max_context_chars": 2000,
     "ev_output_bytes": 4096,
     "hash_chain": False,
@@ -67,6 +68,7 @@ DEFAULT_POLICY = {
     "exec_timeout": 300,
     "quality_gates": [],
     "quality_gates_every": None,
+    "allow_unverified_deps": False,
 }
 VALID_STATUSES = ("done", "in_progress", "pending", "blocked", "done_unverified")
 VALID_SPEC_TYPES = ("test", "artifact", "approval")
@@ -84,7 +86,7 @@ DEFAULT_REDACTION = (
     (r"(?i)password\s*=\s*[^\s,\"']+", "password=***"),
     (r"(?i)api_key\s*=\s*[^\s,\"']+", "API_KEY=***"),
 )
-GENESIS = hashlib.sha256(b"GENESIS").hexdigest()[:16]
+GENESIS = hashlib.sha256(b"GENESIS").hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +95,23 @@ GENESIS = hashlib.sha256(b"GENESIS").hexdigest()[:16]
 
 def _now_ts():
     return time.strftime("%Y%m%dT%H%M%S", time.localtime())
+
+
+def _owner_id():
+    try:
+        import getpass
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"
+    except Exception:
+        user = "unknown"
+    try:
+        import socket
+        host = socket.gethostname()
+    except Exception:
+        host = "unknown"
+    return "%s@%s" % (user, host)
 
 
 def _hash_full(path):
@@ -521,6 +540,14 @@ def _is_ignored_rel(rel, rules):
     return False
 
 
+def _is_number(value):
+    try:
+        float(str(value).strip())
+        return True
+    except Exception:
+        return False
+
+
 def _detect_cycles(plan):
     id_set = {item["id"] for item in plan}
     deps = {item["id"]: set(item.get("deps") or []) for item in plan}
@@ -547,6 +574,8 @@ class CheckpointPlugin:
 
     def __init__(self, workspace=None):
         self.workspace = self._resolve_workspace(workspace)
+        self._lock_depth = 0
+        self._thread_lock = threading.RLock()
         self.agent = self.workspace / ".agent"
         self.cp_file = self.agent / "cp.json"
         self.mf_file = self.agent / "mf.json"
@@ -572,57 +601,108 @@ class CheckpointPlugin:
 
     @contextlib.contextmanager
     def _with_lock(self, command, ttl=None):
-        lock_dir = self.agent / "lock"
-        session = {"acquired": False, "warning": None, "stale_broken": False}
-        try:
-            lock_dir.mkdir(parents=False, exist_ok=False)
-            session["acquired"] = True
+        with self._thread_lock:
+            # nested _with_lock calls reuse the outer session (no lock reacquire)
+            if self._lock_depth > 0:
+                yield {"acquired": True, "warning": None, "stale_broken": False, "reused": True}
+                return
+            self._lock_depth = 1
+            lock_dir = self.agent / "lock"
+            session = {"acquired": False, "warning": None, "stale_broken": False}
             try:
-                (lock_dir / "lock.json").write_text(json.dumps({
-                    "pid": os.getpid(),
-                    "ts": int(time.time()),
-                    "command": command,
-                }), encoding="utf-8")
-            except Exception:
-                pass
-        except FileExistsError:
-            try:
-                data = json.loads((lock_dir / "lock.json").read_text(encoding="utf-8"))
-                ts = data.get("ts") if isinstance(data, dict) else None
-            except Exception:
-                ts = None
-            age = None
-            if isinstance(ts, (int, float)):
-                age = time.time() - ts
-            else:
-                try:
-                    age = time.time() - lock_dir.stat().st_mtime
-                except Exception:
-                    age = None
-            effective_ttl = ttl if ttl is not None else DEFAULT_POLICY["lock_ttl"]
-            if age is None or age > effective_ttl:
-                try:
-                    shutil.rmtree(lock_dir)
-                except Exception:
-                    pass
+                self.agent.mkdir(parents=True, exist_ok=True)
                 try:
                     lock_dir.mkdir(parents=False, exist_ok=False)
                     session["acquired"] = True
-                    session["stale_broken"] = True
-                    session["warning"] = "stale lock broken"
-                except Exception:
-                    session["acquired"] = False
-                    session["warning"] = "stale lock could not be broken"
-            if not session.get("acquired"):
-                session["warning"] = "lock held by active session"
-        try:
-            yield session
-        finally:
-            if session.get("acquired"):
+                    try:
+                        (lock_dir / "lock.json").write_text(json.dumps({
+                            "owner": _owner_id(),
+                            "pid": os.getpid(),
+                            "command": command,
+                            "started_at": int(time.time()),
+                            "heartbeat_at": int(time.time()),
+                        }), encoding="utf-8")
+                    except Exception:
+                        pass
+                except FileExistsError:
+                    data = None
+                    try:
+                        data = json.loads((lock_dir / "lock.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        data = None
+                    effective_ttl = ttl if ttl is not None else self._effective_ttl()
+                    age = None
+                    if isinstance(data, dict):
+                        for key in ("heartbeat_at", "started_at", "ts"):
+                            val = data.get(key)
+                            if isinstance(val, (int, float)):
+                                age = time.time() - val
+                                break
+                    if age is not None:
+                        stale = age > effective_ttl
+                    else:
+                        try:
+                            age = time.time() - lock_dir.stat().st_mtime
+                            stale = age > effective_ttl
+                        except Exception:
+                            stale = False
+                        if age is None:
+                            session["ambiguous"] = True
+                    if stale:
+                        try:
+                            shutil.rmtree(lock_dir)
+                        except Exception:
+                            pass
+                        try:
+                            lock_dir.mkdir(parents=False, exist_ok=False)
+                            session["acquired"] = True
+                            session["stale_broken"] = True
+                            session["warning"] = "stale lock broken"
+                        except Exception:
+                            session["acquired"] = False
+                            session["warning"] = "stale lock could not be broken"
+                    if not session.get("acquired"):
+                        session["warning"] = "lock held by active session"
                 try:
-                    shutil.rmtree(lock_dir)
-                except Exception:
-                    pass
+                    yield session
+                finally:
+                    if session.get("acquired"):
+                        try:
+                            shutil.rmtree(lock_dir)
+                        except Exception:
+                            pass
+                    self._lock_depth = 0
+            finally:
+                self._lock_depth = 0
+
+    def _effective_ttl(self, pol=None):
+        if not isinstance(pol, dict):
+            try:
+                cur, _ = self._load_state()
+                pol = (cur or {}).get("pol") if isinstance(cur, dict) else None
+            except Exception:
+                pol = None
+        if not isinstance(pol, dict):
+            pol = {}
+        et = pol.get("exec_timeout")
+        et = et if isinstance(et, (int, float)) else DEFAULT_POLICY["exec_timeout"]
+        explicit = pol.get("lock_ttl")
+        base = explicit if isinstance(explicit, (int, float)) and explicit > 0 else 0
+        return max(900, et + 120, base)
+
+    def _update_heartbeat(self):
+        lock_dir = self.agent / "lock"
+        try:
+            data = json.loads((lock_dir / "lock.json").read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            return
+        data["heartbeat_at"] = int(time.time())
+        try:
+            (lock_dir / "lock.json").write_text(json.dumps(data), encoding="utf-8")
+        except Exception:
+            pass
 
     # -- loaders ────────────────────────────────────────────────────────
 
@@ -705,6 +785,15 @@ class CheckpointPlugin:
             "migrated": bool(obj.get("migrated")),
         }
 
+    def _cas_error(self, base_rev, cur_rev):
+        if base_rev is None:
+            return None
+        if cur_rev is not None and cur_rev != base_rev:
+            return {"ok": False, "err": "conflict",
+                    "current_rev": cur_rev, "your_rev": base_rev,
+                    "workspace": str(self.workspace)}
+        return None
+
     def _migrate_v1(self, raw):
         try:
             backup_name = "cp-v1-%s.json" % _now_ts()
@@ -714,7 +803,11 @@ class CheckpointPlugin:
         except Exception:
             pass
         plan = [dict(x) for x in (raw.get("p") or []) if isinstance(x, dict)]
+        engine_steps = self._evidence_steps()
+        user_steps = self._user_evidence_steps()
         for i, item in enumerate(plan):
+            if item.get("s") == "done" and item.get("id") not in engine_steps and item.get("id") not in user_steps:
+                item["s"] = "done_unverified"
             if "rank" not in item or item["rank"] is None:
                 item["rank"] = i + 1
             if "effort" not in item or item["effort"] is None:
@@ -742,7 +835,7 @@ class CheckpointPlugin:
                 pol[k] = v
         return {
             "v": SCHEMA,
-            "rev": 1,
+            "rev": raw.get("rev") if isinstance(raw.get("rev"), int) and raw.get("rev") > 0 else 1,
             "g": raw.get("g") if isinstance(raw.get("g"), str) else None,
             "p": plan,
             "cs": raw.get("cs") if isinstance(raw.get("cs"), str) else None,
@@ -854,7 +947,7 @@ class CheckpointPlugin:
     def _workspace_files(self, state=None):
         pol = (state or {}).get("pol")
         scope = (pol or {}).get("manifest", "scoped") if isinstance(pol, dict) else "scoped"
-        if scope != "scoped":
+        if scope == "all":
             return self._walk_files()
         paths = set()
         for item in (state or {}).get("p") or []:
@@ -871,8 +964,6 @@ class CheckpointPlugin:
         for p in (state or {}).get("tracked") or []:
             if isinstance(p, str) and p:
                 paths.add(p)
-        if not paths:
-            return self._walk_files()
         return sorted(p for p in paths if not self._is_ignored(p))
 
     def _hash_file(self, path, deep=False, policy=None):
@@ -888,7 +979,11 @@ class CheckpointPlugin:
         policy = policy or (state or {}).get("pol") or DEFAULT_POLICY
         entries = {}
         warnings = []
-        for rel in self._workspace_files(state=state):
+        files = self._workspace_files(state=state)
+        scope = (policy or {}).get("manifest", "scoped") if isinstance(policy, dict) else "scoped"
+        if scope == "scoped" and not files:
+            warnings.append("no declared paths; nothing tracked")
+        for rel in files:
             full = self.workspace / rel
             try:
                 st = full.stat()
@@ -935,7 +1030,31 @@ class CheckpointPlugin:
         try:
             self.history_dir.mkdir(parents=True, exist_ok=True)
             name = "%d.json" % int(time.time() * 1000)
-            _atomic_write_json(self.history_dir / name, {"ts": int(time.time()), "cp": state})
+            try:
+                store = self._load_manifest()[0] or {}
+            except Exception:
+                store = {}
+            ev_seq = 0
+            ev_hash = None
+            try:
+                text = self.ev_file.read_text(encoding="utf-8")
+                lines = [l for l in text.splitlines() if l.strip()]
+                for line in lines:
+                    entry = _parse_line(line)
+                    if entry is not None and isinstance(entry.get("seq"), int):
+                        ev_seq = max(ev_seq, entry["seq"])
+                ev_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            except Exception:
+                ev_hash = None
+            _atomic_write_json(self.history_dir / name, {
+                "ts": int(time.time()),
+                "cp": state,
+                "schema": SCHEMA,
+                "rev": state.get("rev") if isinstance(state, dict) else None,
+                "ev_seq": ev_seq,
+                "ev_hash": ev_hash,
+                "mf": store if store else None,
+            })
             snaps = sorted(self.history_dir.glob("*.json"), key=lambda p: p.name)
             for old in snaps[:-MAX_HISTORY]:
                 try:
@@ -954,6 +1073,7 @@ class CheckpointPlugin:
         return n + 1
 
     def _chain_prev(self, pol):
+        """Return the full stored hash of the last evidence entry (or GENESIS)."""
         if not (pol or {}).get("hash_chain"):
             return None
         try:
@@ -963,7 +1083,23 @@ class CheckpointPlugin:
         lines = [l for l in text.splitlines() if l.strip()]
         if not lines:
             return GENESIS
-        return hashlib.sha256(lines[-1].encode("utf-8")).hexdigest()[:16]
+        entry = _parse_line(lines[-1])
+        if isinstance(entry, dict):
+            data = entry.get("data")
+            chain = data.get("chain") if isinstance(data, dict) else None
+            if isinstance(chain, dict) and isinstance(chain.get("hash"), str) and len(chain["hash"]) == 64:
+                return chain["hash"]
+        return GENESIS
+
+    def _canonical_entry(self, seq, ts, step, etype, src, data):
+        payload = dict(data) if isinstance(data, dict) else {"data": data}
+        payload.pop("chain", None)
+        canonical = {"seq": seq, "ts": ts, "step": step, "type": etype, "src": src, "data": payload}
+        return json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def _chain_hash(self, prev_hash, seq, ts, step, etype, src, data):
+        canonical = self._canonical_entry(seq, ts, step, etype, src, data)
+        return hashlib.sha256((prev_hash + canonical).encode("utf-8")).hexdigest()
 
     def _append_evidence(self, step_id, etype, data, src="agent", policy=None, chain_prev=None):
         seq = self._next_seq()
@@ -976,10 +1112,12 @@ class CheckpointPlugin:
             approx = len(json.dumps(payload, ensure_ascii=False))
             if approx > max_bytes:
                 payload = {"_note": "payload truncated to fit %d bytes" % max_bytes, "data": payload}
-        if chain_prev is not None and "chain" not in payload:
-            payload = dict(payload)
-            payload["chain"] = {"prev": chain_prev}
         ts = int(time.time())
+        if chain_prev is not None and "chain" not in payload:
+            raw_payload = payload
+            hashed = self._chain_hash(chain_prev, seq, ts, str(step_id), str(etype), str(src), raw_payload)
+            payload = dict(payload)
+            payload["chain"] = {"prev": chain_prev, "hash": hashed}
         line = "[%d][%d] %s %s %s " % (seq, ts, str(step_id), str(etype), str(src)) + json.dumps(
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         )
@@ -1124,6 +1262,13 @@ class CheckpointPlugin:
     # -- 1. init ────────────────────────────────────────────────────────
 
     def init(self, goal=None, plan=None, policy=None, migrate_from=None, force=False, allow_exec=False):
+        with self._with_lock("init") as session:
+            if session.get("warning") == "lock held by active session":
+                return {"ok": False, "error": "lock held by active session"}
+            return self._init_body(goal=goal, plan=plan, policy=policy,
+                                   migrate_from=migrate_from, force=force, allow_exec=allow_exec)
+
+    def _init_body(self, goal=None, plan=None, policy=None, migrate_from=None, force=False, allow_exec=False):
         warnings = []
         cur, kind = self._load_state()
 
@@ -1198,17 +1343,17 @@ class CheckpointPlugin:
                 item["origin"] = "migrated" if migrate_from else None
 
         first_not_done = self._next_step(plan_list)
-        entries, mf_warnings = self._build_manifest(state=None, deep=False, policy=pol)
-
         state = {
             "v": SCHEMA, "rev": 1, "g": goal.strip(), "p": plan_list,
             "cs": first_not_done, "c": [], "sp": "", "s": "",
             "pol": pol,
-            "mf": {"ok": not mf_warnings} if not mf_warnings else {"w": mf_warnings},
+            "mf": {"ok": True},
             "fresh": False, "err": None, "wip": None, "blockers": [],
             "tracked": [],
             "migrated": bool(migrate_from),
         }
+        entries, mf_warnings = self._build_manifest(state=state, deep=False, policy=pol)
+        state["mf"] = {"ok": not mf_warnings} if not mf_warnings else {"w": mf_warnings}
         self._write_cp(state)
         _atomic_write_json(self.mf_file, entries)
         self._append_evidence("init", "bootstrap",
@@ -1249,9 +1394,13 @@ class CheckpointPlugin:
         try:
             exe = sys.executable
             ver = ".".join(map(str, sys.version_info[:2]))
+            engine_path = str(Path(__file__).resolve())
             _atomic_write_json(self.agent / "env.json", {
                 "python": exe, "python_version": ver,
-                "platform": sys.platform, "ts": int(time.time()),
+                "platform": sys.platform,
+                "engine": engine_path,
+                "skills_layout": str(Path(__file__).resolve().parent.name),
+                "ts": int(time.time()),
             })
         except Exception:
             pass
@@ -1312,6 +1461,7 @@ class CheckpointPlugin:
         warnings.extend(self._manifest_warnings(store))
 
         out = dict(state)
+        out["plan_status"] = self._plan_status(out)
         if out.get("c"):
             refs = self._evidence_refs({c["id"] for c in out["c"]})
             for entry in out["c"]:
@@ -1375,11 +1525,31 @@ class CheckpointPlugin:
             pass
         return self._brief_out(state)
 
+    def _plan_status(self, state):
+        plan = state.get("p") or []
+        if not plan:
+            return "empty"
+        pol = state.get("pol") or {}
+        gates = pol.get("quality_gates") or []
+        statuses = [x.get("s") for x in plan]
+        if all(s == "done" for s in statuses):
+            if gates and not pol.get("allow_exec"):
+                return "complete_unverified"
+            return "complete"
+        unver = [s for s in statuses if s == "done_unverified"]
+        if unver and all(s in ("done", "done_unverified") for s in statuses):
+            return "complete_unverified"
+        return "in_progress"
+
     def _brief_out(self, state):
         plan = state.get("p") or []
         done = [x for x in plan if x.get("s") == "done"]
         unver = [x for x in plan if x.get("s") == "done_unverified"]
-        pend = [x for x in plan if x.get("s") not in ("done", "done_unverified")]
+        pend = [x for x in plan if x.get("s") == "pending"]
+        misc = [x for x in plan if x.get("s") not in ("done", "done_unverified", "pending", "blocked", "in_progress")]
+        pend = pend + misc
+        blocked_l = [x for x in plan if x.get("s") == "blocked"]
+        in_prog = [x for x in plan if x.get("s") == "in_progress"]
         next_item = None
         for item in plan:
             if item.get("s") != "done":
@@ -1390,6 +1560,10 @@ class CheckpointPlugin:
         mf = state.get("mf") or {}
         if isinstance(mf, dict) and mf.get("w"):
             w.extend(mf["w"])
+        pol = state.get("pol") or {}
+        gates = pol.get("quality_gates") or []
+        if gates and not pol.get("allow_exec") and all(x.get("s") == "done" for x in plan):
+            w.append("quality gates configured but not engine-run")
         wip = state.get("wip")
         return {
             "v": state.get("v"),
@@ -1398,7 +1572,9 @@ class CheckpointPlugin:
             "cs": state.get("cs"),
             "next": {"id": next_item["id"], "d": next_item.get("d")} if next_item else None,
             "blocked": blocked,
-            "counts": {"done": len(done), "done_unverified": len(unver), "pending": len(pend), "total": len(plan)},
+            "counts": {"done": len(done), "done_unverified": len(unver), "pending": len(pend),
+                       "blocked": len(blocked_l), "in_progress": len(in_prog), "total": len(plan)},
+            "plan_status": self._plan_status(state),
             "wip": {"step": wip.get("step"), "intent": wip.get("intent"), "started": wip.get("started")} if isinstance(wip, dict) else None,
             "w": w if w else None,
             "workspace": str(self.workspace),
@@ -1407,13 +1583,23 @@ class CheckpointPlugin:
 
     # -- 4. verify ─────────────────────────────────────────────────────────
 
-    def verify(self, paths=None, deep=False):
+    def verify(self, paths=None, deep=False, all_files=False):
         store, _ = self._load_manifest()
         paths = list(paths or [])
+        warnings = []
         if not paths:
-            paths = list(store.keys())
-            if not paths:
-                paths = self._workspace_files(state=None)
+            if all_files:
+                paths = self._walk_files()
+            else:
+                paths = list(store.keys())
+                if not paths:
+                    try:
+                        cur, _ = self._load_state()
+                        paths = self._workspace_files(state=cur)
+                    except Exception:
+                        paths = []
+                    if not paths:
+                        warnings.append("scoped manifest empty (no declared paths)")
         results = []
         for rel in paths:
             full = self.workspace / rel
@@ -1445,6 +1631,8 @@ class CheckpointPlugin:
             })
         ok = all(r["exists"] and r["matches_manifest"] for r in results)
         out = {"ok": ok, "paths": results, "workspace": str(self.workspace)}
+        if warnings:
+            out["w"] = warnings
         head = _git_head(self.workspace)
         if head:
             out["git"] = {"head": head}
@@ -1459,10 +1647,16 @@ class CheckpointPlugin:
         lines.append("goal: %s" % g if g else "goal: (none)")
         lines.append("rev: %s" % (state.get("rev") if state.get("rev") is not None else "?"))
         plan = state.get("p") or []
-        done = sum(1 for x in plan if x.get("s") in ("done", "done_unverified"))
+        done_clean = sum(1 for x in plan if x.get("s") == "done")
+        done_unv = sum(1 for x in plan if x.get("s") == "done_unverified")
+        blocked_n = sum(1 for x in plan if x.get("s") == "blocked")
+        in_prog_n = sum(1 for x in plan if x.get("s") == "in_progress")
         total = len(plan)
         next_cp = state.get("cs")
-        lines.append("state: %d/%d done" % (done, total) + ("  next: %s" % next_cp if next_cp else "  (plan complete)"))
+        lines.append("state: %d/%d done, %d unverified, %d pending, %d blocked, %d in_progress" %
+                     (done_clean, total, done_unv,
+                      sum(1 for x in plan if x.get("s") == "pending"), blocked_n, in_prog_n) +
+                    ("  next: %s" % next_cp if next_cp else "  (plan %s)" % self._plan_status(state)))
         wip = state.get("wip")
         if isinstance(wip, dict):
             lines.append("wip: %s — %s" % (wip.get("step"), wip.get("intent") or ""))
@@ -1489,16 +1683,15 @@ class CheckpointPlugin:
     def save(self, goal=None, plan=None, current_step=None, completed=None,
              scratchpad=None, summary=None, evidence=None, policy=None,
              base_rev=None, allow_exec=False, confirm_migrated=False,
-             clear_wip=False):
-        with self._with_lock("save", ttl=(self._read_ttl() or 120)) as session:
+             clear_wip=False, touched_paths=None):
+        with self._with_lock("save") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session", "workspace": str(self.workspace)}
             cur, cur_kind = self._load_state()
             # CAS check inside the lock
-            if base_rev is not None:
-                current_rev = cur.get("rev")
-                if current_rev is not None and current_rev != base_rev:
-                    return {"ok": False, "err": "conflict", "current_rev": current_rev, "your_rev": base_rev}
+            err = self._cas_error(base_rev, cur.get("rev"))
+            if err:
+                return err
             # policy
             if policy is not None:
                 pol = self._validate_policy(policy)
@@ -1603,7 +1796,27 @@ class CheckpointPlugin:
             cs = current_step if current_step is not None else self._next_step(plan_list)
             # manifest
             store, _ = self._load_manifest()
-            entries, manifest_warnings = self._build_manifest(state=cur, store=store, policy=pol)
+            state_new = {
+                "v": SCHEMA, "rev": (cur.get("rev") or 1) + 1,
+                "g": goal if goal is not None else (cur.get("g") or None),
+                "p": plan_list,
+                "cs": cs, "c": [], "sp": scratchpad if scratchpad is not None else (cur.get("sp") or ""),
+                "s": summary if summary is not None else (cur.get("s") or ""),
+                "pol": pol,
+                "mf": {"ok": True},
+                "err": None, "fresh": False,
+                "wip": None if clear_wip else cur.get("wip"),
+                "blockers": cur.get("blockers") or [],
+                "tracked": list(dict.fromkeys(cur.get("tracked") or [])),
+                "migrated": cur.get("migrated") or False,
+            }
+            # touched paths -> scoped tracked set
+            if touched_paths:
+                for tp in touched_paths:
+                    s_tp = str(tp).strip().replace("\\", "/")
+                    if s_tp and s_tp not in state_new["tracked"]:
+                        state_new["tracked"].append(s_tp)
+            entries, manifest_warnings = self._build_manifest(state=state_new, store=store, policy=pol)
             warnings = gate_warnings + manifest_warnings
             # completed merge + refs
             new_c = [dict(e) for e in (cur.get("c") or [])]
@@ -1615,23 +1828,11 @@ class CheckpointPlugin:
             for entry in new_c:
                 entry["l"] = refs.get(entry["id"])
             new_rev = (cur.get("rev") or 1) + 1
-            state = {
-                "v": SCHEMA, "rev": new_rev,
-                "g": goal if goal is not None else (cur.get("g") or None),
-                "p": plan_list,
-                "cs": cs,
-                "c": new_c,
-                "sp": scratchpad if scratchpad is not None else (cur.get("sp") or ""),
-                "s": summary if summary is not None else (cur.get("s") or ""),
-                "pol": pol,
-                "mf": {"w": manifest_warnings} if manifest_warnings else {"ok": True},
-                "err": None,
-                "fresh": False,
-                "wip": None if clear_wip else cur.get("wip"),
-                "blockers": cur.get("blockers") or [],
-                "tracked": cur.get("tracked") or [],
-                "migrated": cur.get("migrated") or False,
-            }
+            state = dict(state_new)
+            state["rev"] = new_rev
+            state["cs"] = cs
+            state["c"] = new_c
+            state["mf"] = {"w": manifest_warnings} if manifest_warnings else {"ok": True}
             self._write_cp(state)
             _atomic_write_json(self.mf_file, entries)
             self._snapshot_history(state)
@@ -1645,7 +1846,7 @@ class CheckpointPlugin:
         try:
             cur, kind = self._load_state()
             if isinstance(cur, dict) and isinstance(cur.get("pol"), dict):
-                return cur["pol"].get("lock_ttl", 120)
+                return cur["pol"].get("lock_ttl")
         except Exception:
             pass
         return None
@@ -1684,6 +1885,12 @@ class CheckpointPlugin:
     # -- 4. check ─────────────────────────────────────────────────────────
 
     def check(self, step_id, allow_exec=False, confirm_migrated=False):
+        with self._with_lock("check") as session:
+            if session.get("warning") == "lock held by active session":
+                return {"ok": False, "error": "lock held by active session"}
+            return self._check_body(step_id, allow_exec=allow_exec, confirm_migrated=confirm_migrated)
+
+    def _check_body(self, step_id, allow_exec=False, confirm_migrated=False):
         state, kind = self._load_state()
         pol = state.get("pol") or DEFAULT_POLICY
         plan = state.get("p") or []
@@ -1711,6 +1918,7 @@ class CheckpointPlugin:
                 return {"ok": True, "step": step_id, "passed": False,
                         "checks": [{"check": cmd, "actual": "unverified", "ok": False}],
                         "ev_ref": None, "note": "exec not permitted"}
+            self._update_heartbeat()
             code, tail = self._exec_cmd_str(cmd, (pol or {}).get("exec_timeout", 300))
             passed = code == 0
             seq = self._append_evidence(step_id, "test",
@@ -1772,24 +1980,27 @@ class CheckpointPlugin:
 
     # -- 5. approve ────────────────────────────────────────────────────────
 
-    def approve(self, step_id, by, note=None):
+    def approve(self, step_id, by, note=None, if_rev=None):
         if not isinstance(by, str) or not by.strip():
             return {"ok": False, "error": "by is required"}
-        cur, kind = self._load_state()
-        plan = cur.get("p") or []
-        step = None
-        for item in plan:
-            if item.get("id") == step_id:
-                step = item
-                break
-        if step is None:
-            return {"ok": False, "error": "unknown step: " + str(step_id)}
-        spec = step.get("v")
-        if not (isinstance(spec, dict) and spec.get("type") == "approval"):
-            return {"ok": False, "error": "step %s is not an approval spec" % step_id}
-        with self._with_lock("approve", ttl=cur["pol"].get("lock_ttl", 120) if isinstance(cur.get("pol"), dict) else 120) as session:
+        with self._with_lock("approve") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
+            cur, kind = self._load_state()
+            err = self._cas_error(if_rev, cur.get("rev"))
+            if err:
+                return err
+            plan = cur.get("p") or []
+            step = None
+            for item in plan:
+                if item.get("id") == step_id:
+                    step = item
+                    break
+            if step is None:
+                return {"ok": False, "error": "unknown step: " + str(step_id)}
+            spec = step.get("v")
+            if not (isinstance(spec, dict) and spec.get("type") == "approval"):
+                return {"ok": False, "error": "step %s is not an approval spec" % step_id}
             ref = self._append_evidence(step_id, "approval",
                                         {"by": by.strip(), "note": note or "",
                                          "at": int(time.time())},
@@ -1800,16 +2011,18 @@ class CheckpointPlugin:
 
     # -- 6. begin / reconcile / finish ────────────────────────────────────
 
-    def begin(self, intent=None, step_id=None):
+    def begin(self, intent=None, step_id=None, if_rev=None, paths=None):
         with self._with_lock("begin") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
-            return self._begin_body(intent=intent, step_id=step_id)
+            return self._begin_body(intent=intent, step_id=step_id, if_rev=if_rev, paths=paths)
 
-    def _begin_body(self, intent=None, step_id=None):
+    def _begin_body(self, intent=None, step_id=None, if_rev=None, paths=None):
         cur, kind = self._load_state()
+        err = self._cas_error(if_rev, cur.get("rev"))
+        if err:
+            return err
         plan = cur.get("p") or []
-        pol = cur.get("pol") or DEFAULT_POLICY
         if not step_id:
             step_id = self._next_step(plan)
         if step_id is None:
@@ -1819,12 +2032,25 @@ class CheckpointPlugin:
             return {"ok": False, "error": "unknown step: " + str(step_id)}
         if isinstance(cur.get("wip"), dict) and cur["wip"].get("step") == step_id:
             return {"ok": True, "step": step_id, "wip": cur["wip"], "deduplicated": True}
+        normalized = list(dict.fromkeys(
+            str(p).strip().replace("\\", "/") for p in (paths or [])
+            if isinstance(p, str) and p.strip()
+        ))
+        warnings = []
+        spec = step.get("v")
+        if isinstance(spec, dict) and spec.get("type") == "artifact" and not (spec.get("paths") or normalized):
+            warnings.append("unscoped_step")
         wip = {"step": step_id, "intent": intent or "", "started": int(time.time())}
+        if normalized:
+            wip["paths"] = normalized
         state = dict(cur)
         state["wip"] = wip
         state["rev"] = (cur.get("rev") or 1) + 1
         _atomic_write_json(self.cp_file, state)
-        return {"ok": True, "step": step_id, "wip": wip, "rev": state["rev"]}
+        result = {"ok": True, "step": step_id, "wip": wip, "rev": state["rev"]}
+        if warnings:
+            result["w"] = warnings
+        return result
 
     def reconcile(self, step_id=None, intent=None):
         with self._with_lock("reconcile") as session:
@@ -1855,54 +2081,65 @@ class CheckpointPlugin:
         _atomic_write_json(self.cp_file, state)
         return {"ok": True, "step": step_id, "wip": state["wip"], "rev": state["rev"]}
 
-    def finish(self, step_id=None, notes=None, allow_exec=False, confirm_migrated=False):
-        cur, kind = self._load_state()
-        pol = cur.get("pol") or DEFAULT_POLICY
-        plan = cur.get("p") or []
-        wip = cur.get("wip")
-        if not isinstance(wip, dict) or not wip.get("step"):
-            if not step_id:
-                return {"ok": False, "error": "no wip in progress"}
-        else:
-            step_id = step_id or wip.get("step")
-        step = next((x for x in plan if x.get("id") == step_id), None)
-        if step is None:
-            return {"ok": False, "error": "unknown step: " + str(step_id)}
-        # quality gates at plan completion
-        gates = (pol or {}).get("quality_gates") or []
-        gate_errors = []
-        all_others_done = all(item.get("s") in ("done", "done_unverified") or item.get("id") == step_id for item in plan)
-        do_gates = bool(gates) and all_others_done
-        if do_gates:
-            gate_errors.extend(self._run_quality_gates(gates, pol, allow_exec))
-        if gate_errors:
-            return {"ok": False, "error": "quality gates red: " + "; ".join(gate_errors),
-                    "workspace": str(self.workspace)}
-        # mark done via save-style gate: evidence check
-        new_plan = []
-        for item in plan:
-            ni = dict(item)
-            if ni.get("id") == step_id:
-                ni["s"] = "done"
-            new_plan.append(ni)
-        cur_ids = {c["id"] for c in (cur.get("c") or [])}
-        completed_entry = None if step_id in cur_ids else [{"id": step_id, "e": notes or ""}]
-        result = self.save(
-            plan=new_plan,
-            completed=completed_entry,
-            summary=notes or cur.get("s") or "",
-            allow_exec=allow_exec, confirm_migrated=confirm_migrated,
-            clear_wip=True,
-        )
-        result["step"] = step_id
-        return result
+    def finish(self, step_id=None, notes=None, allow_exec=False, confirm_migrated=False, if_rev=None, touched_paths=None):
+        with self._with_lock("finish") as session:
+            if session.get("warning") == "lock held by active session":
+                return {"ok": False, "error": "lock held by active session"}
+            cur, kind = self._load_state()
+            err = self._cas_error(if_rev, cur.get("rev"))
+            if err:
+                return err
+            pol = cur.get("pol") or DEFAULT_POLICY
+            plan = cur.get("p") or []
+            wip = cur.get("wip")
+            if not isinstance(wip, dict) or not wip.get("step"):
+                if not step_id:
+                    return {"ok": False, "error": "no wip in progress"}
+            else:
+                step_id = step_id or wip.get("step")
+            step = next((x for x in plan if x.get("id") == step_id), None)
+            if step is None:
+                return {"ok": False, "error": "unknown step: " + str(step_id)}
+            # quality gates at plan completion
+            gates = (pol or {}).get("quality_gates") or []
+            gate_errors = []
+            all_others_done = all(item.get("s") in ("done", "done_unverified") or item.get("id") == step_id for item in plan)
+            do_gates = bool(gates) and all_others_done
+            if do_gates:
+                self._update_heartbeat()
+                gate_errors.extend(self._run_quality_gates(gates, pol, allow_exec))
+            if gate_errors:
+                return {"ok": False, "error": "quality gates red: " + "; ".join(gate_errors),
+                        "workspace": str(self.workspace)}
+            # mark done via save-style gate: evidence check
+            new_plan = []
+            for item in plan:
+                ni = dict(item)
+                if ni.get("id") == step_id:
+                    ni["s"] = "done"
+                new_plan.append(ni)
+            cur_ids = {c["id"] for c in (cur.get("c") or [])}
+            completed_entry = None if step_id in cur_ids else [{"id": step_id, "e": notes or ""}]
+            result = self.save(
+                plan=new_plan,
+                completed=completed_entry,
+                summary=notes or cur.get("s") or "",
+                allow_exec=allow_exec, confirm_migrated=confirm_migrated,
+                clear_wip=True,
+                touched_paths=touched_paths,
+            )
+            result["step"] = step_id
+            return result
 
     # -- 7. next ──────────────────────────────────────────────────────────
 
     def next(self):
         cur, kind = self._load_state()
         plan = cur.get("p") or []
-        done_ids = {x["id"] for x in plan if x.get("s") in ("done", "done_unverified")}
+        pol = cur.get("pol") or {}
+        done_ids = {x["id"] for x in plan if x.get("s") == "done"}
+        if pol.get("allow_unverified_deps"):
+            done_ids |= {x["id"] for x in plan if x.get("s") == "done_unverified"}
         blocked = {x["id"] for x in plan if x.get("s") == "blocked"}
         eligible = []
         for item in plan:
@@ -1927,14 +2164,17 @@ class CheckpointPlugin:
 
     # -- 8. block / unblock ───────────────────────────────────────────────
 
-    def block(self, step_id, reason=""):
+    def block(self, step_id, reason="", if_rev=None):
         with self._with_lock("block") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
-            return self._block_body(step_id=step_id, reason=reason)
+            return self._block_body(step_id=step_id, reason=reason, if_rev=if_rev)
 
-    def _block_body(self, step_id, reason=""):
+    def _block_body(self, step_id, reason="", if_rev=None):
         cur, kind = self._load_state()
+        err = self._cas_error(if_rev, cur.get("rev"))
+        if err:
+            return err
         plan = cur.get("p") or []
         step = next((x for x in plan if x.get("id") == step_id), None)
         if step is None:
@@ -1950,14 +2190,17 @@ class CheckpointPlugin:
         self._write_cp(state)
         return {"ok": True, "step": step_id, "reason": reason or "", "rev": state["rev"]}
 
-    def unblock(self, step_id):
+    def unblock(self, step_id, if_rev=None):
         with self._with_lock("unblock") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
-            return self._unblock_body(step_id=step_id)
+            return self._unblock_body(step_id=step_id, if_rev=if_rev)
 
-    def _unblock_body(self, step_id):
+    def _unblock_body(self, step_id, if_rev=None):
         cur, kind = self._load_state()
+        err = self._cas_error(if_rev, cur.get("rev"))
+        if err:
+            return err
         plan = cur.get("p") or []
         step = next((x for x in plan if x.get("id") == step_id), None)
         if step is None:
@@ -1973,14 +2216,17 @@ class CheckpointPlugin:
 
     # -- 9. track / untrack ───────────────────────────────────────────────
 
-    def track(self, paths):
+    def track(self, paths, if_rev=None):
         with self._with_lock("track") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
-            return self._track_body(paths=paths)
+            return self._track_body(paths=paths, if_rev=if_rev)
 
-    def _track_body(self, paths):
+    def _track_body(self, paths, if_rev=None):
         cur, kind = self._load_state()
+        err = self._cas_error(if_rev, cur.get("rev"))
+        if err:
+            return err
         tracked = list(cur.get("tracked") or [])
         for p in paths or []:
             p = str(p).strip().replace("\\", "/")
@@ -1994,14 +2240,17 @@ class CheckpointPlugin:
         self._write_cp(state)
         return {"ok": True, "tracked": tracked, "rev": state["rev"]}
 
-    def untrack(self, paths):
+    def untrack(self, paths, if_rev=None):
         with self._with_lock("untrack") as session:
             if session.get("warning") == "lock held by active session":
                 return {"ok": False, "error": "lock held by active session"}
-            return self._untrack_body(paths=paths)
+            return self._untrack_body(paths=paths, if_rev=if_rev)
 
-    def _untrack_body(self, paths):
+    def _untrack_body(self, paths, if_rev=None):
         cur, kind = self._load_state()
+        err = self._cas_error(if_rev, cur.get("rev"))
+        if err:
+            return err
         drop = {str(p).strip().replace("\\", "/") for p in (paths or [])}
         tracked = [t for t in (cur.get("tracked") or []) if t not in drop]
         state = dict(cur)
@@ -2010,17 +2259,88 @@ class CheckpointPlugin:
         self._write_cp(state)
         return {"ok": True, "tracked": tracked, "rev": state["rev"]}
 
+    # -- hash chain verification ──────────────────────────────────────────
+
+    def _verify_chain(self):
+        errors = []
+        try:
+            text = self.ev_file.read_text(encoding="utf-8")
+        except Exception:
+            return errors
+        lines = [l for l in text.splitlines() if l.strip()]
+        if not lines:
+            return errors
+        expected_prev = GENESIS
+        for i, line in enumerate(lines, 1):
+            entry = _parse_line(line)
+            if not isinstance(entry, dict):
+                continue
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            chain = data.get("chain")
+            if not (isinstance(chain, dict) and isinstance(chain.get("prev"), str)
+                    and isinstance(chain.get("hash"), str) and len(chain["hash"]) == 64):
+                continue
+            if chain["prev"] != expected_prev:
+                errors.append("hash chain: line %d prev link mismatch" % i)
+            try:
+                payload = {k: v for k, v in data.items() if k != "chain"}
+                builtin = self._chain_hash(chain["prev"], entry.get("seq"), entry.get("ts"),
+                                           entry.get("step"), entry.get("type"),
+                                           entry.get("src"), payload)
+                if builtin != chain["hash"]:
+                    errors.append("hash chain: line %d hash mismatch (tampered payload/seq/src?)" % i)
+            except Exception as e:
+                errors.append("hash chain: line %d: %s" % (i, e))
+            expected_prev = chain["hash"]
+        return errors
+
     # -- 10. doctor / restore / diff / evidence ────────────────────────────
 
-    def doctor(self, repair=False):
-        state, kind = self._load_state()
+    def doctor(self, repair=False, force_stale_lock=False, all_files=False):
+        with self._with_lock("doctor") as session:
+            return self._doctor_body(repair=repair, force_stale_lock=force_stale_lock,
+                                     all_files=all_files, own_lock=bool(session.get("acquired")),
+                                     reused=bool(session.get("reused")))
+
+    def _doctor_body(self, repair=False, force_stale_lock=False, all_files=False, own_lock=False, reused=False):
         warnings = []
         errors = []
+        # force-stale-lock: explicitly break an ambiguous lock
+        lock = self.agent / "lock"
+        if force_stale_lock and lock.is_dir():
+            data = None
+            try:
+                data = json.loads((lock / "lock.json").read_text(encoding="utf-8"))
+            except Exception:
+                data = None
+            missing_ts = not isinstance(data, dict) or not any(
+                isinstance(data.get(k), (int, float)) for k in ("heartbeat_at", "started_at", "ts"))
+            if missing_ts:
+                try:
+                    shutil.rmtree(lock)
+                    lock.mkdir(parents=False, exist_ok=False)
+                    session_lock = {"acquired": True, "warning": None, "stale_broken": True}
+                    # our own finally will rmtree this dir — leave the lock dir in place
+                    (lock / "lock.json").write_text(json.dumps({
+                        "owner": _owner_id(), "pid": os.getpid(), "command": "doctor",
+                        "started_at": int(time.time()), "heartbeat_at": int(time.time()),
+                    }), encoding="utf-8")
+                except Exception:
+                    pass
+        state, kind = self._load_state()
+        errors.extend(self._verify_chain())
         # manifest/cp consistency
         if kind == "corrupt":
             errors.append("cp.json corrupt — preserved in .agent/backup/")
         store, mf_err = self._load_manifest()
         warnings.extend(self._manifest_warnings(store))
+        if all_files:
+            ws_files = self._walk_files()
+            for rel in ws_files:
+                if rel not in store:
+                    warnings.append("not in manifest (untracked): " + rel)
         # plan validation
         p = state.get("p") or []
         err = self._validate_plan(p)
@@ -2042,16 +2362,35 @@ class CheckpointPlugin:
         # lock sanity (stale lock shouldn't block)
         lock = self.agent / "lock"
         if lock.is_dir():
+            data = None
             try:
                 data = json.loads((lock / "lock.json").read_text(encoding="utf-8"))
-                ts = data.get("ts")
-                age = (time.time() - ts) if isinstance(ts, (int, float)) else None
             except Exception:
-                age = None
-            if age is None or age > (state.get("pol") or DEFAULT_POLICY).get("lock_ttl", 120):
+                data = None
+            age = None
+            if isinstance(data, dict):
+                for key in ("heartbeat_at", "started_at", "ts"):
+                    val = data.get(key)
+                    if isinstance(val, (int, float)):
+                        age = time.time() - val
+                        break
+            if age is None:
+                try:
+                    age = time.time() - lock.stat().st_mtime
+                except Exception:
+                    age = None
+            ttl = (state.get("pol") or DEFAULT_POLICY).get("lock_ttl", 900)
+            if age is None:
+                warnings.append("ambiguous lock present (unclear liveness)")
+            elif age > ttl:
                 warnings.append("stale lock present (will be broken on next op)")
             else:
-                warnings.append("active lock present")
+                if own_lock and not reused:
+                    warnings.append("active lock present (this op)")
+                elif reused:
+                    warnings.append("active lock present (outer op)")
+                else:
+                    warnings.append("active lock present")
         # repair
         if repair:
             if kind == "corrupt":
@@ -2072,34 +2411,142 @@ class CheckpointPlugin:
                     "errors": errors, "notes": ["plan normalized; corrupt file preserved"] if kind == "corrupt" else []}
         return {"ok": not errors, "warnings": warnings, "errors": errors, "repaired": False}
 
-    def restore(self, to=None):
-        if not self.history_dir.exists():
-            return {"ok": False, "error": "history dir missing"}
-        snaps = sorted(self.history_dir.glob("*.json"), key=lambda p: p.name)
-        if not snaps:
-            return {"ok": False, "error": "no snapshots"}
-        if to is not None and snaps:
-            # pick latest snap at or before target timestamp
-            target = float(to)
-            cand = [s for s in snaps if _snapshot_ts(s) <= target]
-            if cand:
-                chosen = cand[-1]
+    def restore(self, to=None, at=None, confirm=False, if_rev=None):
+        with self._with_lock("restore") as session:
+            if session.get("warning") == "lock held by active session":
+                return {"ok": False, "error": "lock held by active session", "workspace": str(self.workspace)}
+            cur, kind = self._load_state()
+            err = self._cas_error(if_rev, cur.get("rev"))
+            if err:
+                return err
+            if not self.history_dir.exists():
+                return {"ok": False, "error": "history dir missing"}
+            snaps = sorted(self.history_dir.glob("*.json"), key=lambda p: p.name)
+            if not snaps:
+                return {"ok": False, "error": "no snapshots"}
+            chosen = None
+            fuzzy = False
+            target = None
+            if to is not None:
+                # exact snapshot id/file match takes priority
+                exact = None
+                for s in snaps:
+                    if s.name == str(to) or s.stem == str(to):
+                        exact = s
+                        break
+                if exact is not None:
+                    chosen = exact
+                elif (isinstance(to, (int, float)) or _is_number(to)) and at is None:
+                    fuzzy = True
+                    target = float(to)
+                elif at is not None:
+                    fuzzy = True
+                    target = float(at)
+                else:
+                    return {"ok": False, "error": "unknown snapshot: %s" % to,
+                            "snapshots": [s.name for s in snaps],
+                            "workspace": str(self.workspace)}
+            elif at is not None:
+                fuzzy = True
+                target = float(at)
             else:
-                chosen = snaps[0]
-        else:
-            chosen = snaps[-1]
-        obj, err = _load_json(chosen)
-        if err is not None or not isinstance(obj, dict) or "cp" not in obj:
-            return {"ok": False, "error": "corrupt snapshot: %s" % chosen.name}
-        state = obj.get("cp")
-        if not isinstance(state, dict):
-            return {"ok": False, "error": "corrupt snapshot: %s" % chosen.name}
-        # preserve current state
-        state2 = dict(state)
-        state2["rev"] = (state2.get("rev") or 1) + 1
-        self._write_cp(state2)
-        return {"ok": True, "restored_from": chosen.name, "rev": state2.get("rev"),
-                "workspace": str(self.workspace)}
+                chosen = snaps[-1]  # latest — exact, not ambiguous
+            if fuzzy:
+                cand = [s for s in snaps if _snapshot_ts(s) <= target]
+                if not cand:
+                    return {"ok": False,
+                            "error": "no snapshot at or before target %s" % target,
+                            "workspace": str(self.workspace)}
+                chosen = cand[-1]
+                if not confirm:
+                    return {"ok": True, "requires_confirmation": True,
+                            "candidate": chosen.name,
+                            "candidate_ts": _snapshot_ts(chosen),
+                            "note": "fuzzy time selection requires --confirm",
+                            "workspace": str(self.workspace)}
+            if not self.history_dir.exists() or chosen is None:
+                return {"ok": False, "error": "no snapshots"}
+            obj, err = _load_json(chosen)
+            if err is not None or not isinstance(obj, dict) or "cp" not in obj:
+                return {"ok": False, "error": "corrupt snapshot: %s" % chosen.name}
+            state = obj.get("cp")
+            if not isinstance(state, dict):
+                return {"ok": False, "error": "corrupt snapshot: %s" % chosen.name}
+            # back up current state first
+            try:
+                self._ensure_dirs(self.agent)
+                _atomic_write_json(self.backup_dir / ("cp-current-%s.json" % int(time.time())),
+                                   {"ts": int(time.time()), "cp": cur})
+            except Exception:
+                pass
+            # restore RECORD ONLY — never workspace files
+            state2 = dict(state)
+            cur_rev = cur.get("rev")
+            snap_rev = state.get("rev")
+            state2["rev"] = max(cur_rev or 0, snap_rev or 0) + 1
+            # ev.log is append-only and preserved; never touched here
+            # restore cp and mf together if the snapshot has a paired mf
+            notes = []
+            mf_src = "rebuilt"
+            mf_obj = obj.get("mf")
+            if isinstance(mf_obj, dict) and mf_obj:
+                _atomic_write_json(self.mf_file, mf_obj)
+                mf_src = "snapshot"
+            else:
+                try:
+                    entries, mf_warnings = self._build_manifest(state=state2, policy=state2.get("pol"))
+                    _atomic_write_json(self.mf_file, entries)
+                    mf_warnings = list(mf_warnings or [])
+                except Exception:
+                    mf_warnings = ["manifest rebuild failed"]
+                mf_src = "rebuilt"
+                notes.extend(mf_warnings)
+            # validate evidence refs after restore
+            completed_ids = [c.get("id") for c in (state2.get("c") or []) if isinstance(c, dict) and isinstance(c.get("id"), str)]
+            refs = self._evidence_refs(set(completed_ids))
+            for cid in sorted(set(completed_ids)):
+                if not refs.get(cid):
+                    notes.append("completed entry %s has no evidence refs" % cid)
+            # doctor-style validation
+            try:
+                self._write_cp(state2)
+                doc = self.doctor()
+            except Exception as e:
+                doc = {"ok": False, "warnings": ["validation failed: %s" % e], "errors": []}
+            if isinstance(doc, dict) and doc.get("warnings"):
+                notes.extend(doc.get("warnings") or [])
+            # never auto-break the lock held by this very doctor call
+            result = {"ok": True, "restored_from": chosen.name, "rev": state2.get("rev"),
+                      "workspace": str(self.workspace),
+                      "mf_source": mf_src,
+                      "validation": doc if isinstance(doc, dict) else None,
+                      "w": notes if notes else None}
+            self._snapshot_history(state2)
+            return result
+
+    def history(self, limit=None):
+        if not self.history_dir.exists():
+            return {"ok": True, "snapshots": [], "count": 0}
+        out = []
+        for s in sorted(self.history_dir.glob("*.json"), key=lambda p: p.name):
+            obj, err = _load_json(s)
+            if err is not None or not isinstance(obj, dict):
+                out.append({"name": s.name, "err": err or "corrupt"})
+                continue
+            cp = obj.get("cp")
+            out.append({
+                "name": s.name,
+                "ts": obj.get("ts") if isinstance(obj.get("ts"), int) else (cp.get("ts") if isinstance(cp, dict) else None),
+                "rev": cp.get("rev") if isinstance(cp, dict) else None,
+                "schema": obj.get("schema") or (cp.get("v") if isinstance(cp, dict) else None),
+                "ev_seq": obj.get("ev_seq"),
+                "ev_hash": obj.get("ev_hash"),
+                "has_mf": obj.get("mf") is not None,
+                "plan_count": len(cp.get("p") or []) if isinstance(cp, dict) else None,
+            })
+        if limit is not None:
+            out = out[-limit:]
+        return {"ok": True, "snapshots": out, "count": len(out)}
 
     def diff(self, from_rev=None, to=None):
         if not self.history_dir.exists():
@@ -2290,6 +2737,7 @@ def _cmd_save(args):
         base_rev=obj.get("base_rev", args.if_rev),
         allow_exec=args.allow_exec or bool(obj.get("allow_exec")),
         confirm_migrated=args.confirm_migrated or bool(obj.get("confirm_migrated")),
+        touched_paths=obj.get("touched_paths"),
     )
     _print_json(result)
     return 0 if result.get("ok") else 2
@@ -2297,7 +2745,7 @@ def _cmd_save(args):
 
 def _cmd_verify(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.verify(paths=args.paths, deep=args.deep)
+    result = plugin.verify(paths=args.paths, deep=args.deep, all_files=args.all)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
@@ -2318,14 +2766,14 @@ def _cmd_check(args):
 
 def _cmd_approve(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.approve(args.step, args.by, args.note)
+    result = plugin.approve(args.step, args.by, args.note, if_rev=args.if_rev)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_begin(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.begin(intent=args.intent, step_id=args.step)
+    result = plugin.begin(intent=args.intent, step_id=args.step, if_rev=args.if_rev, paths=args.paths)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
@@ -2341,7 +2789,8 @@ def _cmd_finish(args):
     plugin = CheckpointPlugin(args.workspace)
     result = plugin.finish(step_id=args.step, notes=args.notes,
                            allow_exec=args.allow_exec,
-                           confirm_migrated=args.confirm_migrated)
+                           confirm_migrated=args.confirm_migrated,
+                           if_rev=args.if_rev, touched_paths=args.touched_paths)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
@@ -2355,42 +2804,49 @@ def _cmd_next(args):
 
 def _cmd_block(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.block(args.step, args.reason)
+    result = plugin.block(args.step, args.reason, if_rev=args.if_rev)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_unblock(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.unblock(args.step)
+    result = plugin.unblock(args.step, if_rev=args.if_rev)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_track(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.track(args.paths)
+    result = plugin.track(args.paths, if_rev=args.if_rev)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_untrack(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.untrack(args.paths)
+    result = plugin.untrack(args.paths, if_rev=args.if_rev)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_doctor(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.doctor(repair=args.repair)
+    result = plugin.doctor(repair=args.repair, force_stale_lock=args.force_stale_lock, all_files=args.all)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
 
 def _cmd_restore(args):
     plugin = CheckpointPlugin(args.workspace)
-    result = plugin.restore(to=args.to)
+    result = plugin.restore(to=args.to, at=args.at, confirm=args.confirm, if_rev=args.if_rev)
+    _print_json(result)
+    return 0 if result.get("ok") else 2
+
+
+def _cmd_history(args):
+    plugin = CheckpointPlugin(args.workspace)
+    result = plugin.history(limit=args.limit)
     _print_json(result)
     return 0 if result.get("ok") else 2
 
@@ -2454,6 +2910,7 @@ def main(argv=None):
     p = sub.add_parser("verify", help="verify tracked files against the manifest")
     p.add_argument("--paths", nargs="*", default=None)
     p.add_argument("--deep", action="store_true", help="force full hash even if sampled")
+    p.add_argument("--all", action="store_true", help="walk the whole workspace (explicit)")
     p.add_argument("--workspace", default=".")
 
     # status
@@ -2472,12 +2929,15 @@ def main(argv=None):
     p.add_argument("--step", required=True)
     p.add_argument("--by", required=True, help="user name (not the agent)")
     p.add_argument("--note", default=None)
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     # begin
     p = sub.add_parser("begin", help="start a step (record wip)")
     p.add_argument("--step", default=None, help="step id (default: next eligible)")
     p.add_argument("--intent", default=None)
+    p.add_argument("--paths", nargs="*", default=None, help="paths to track for this step")
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     # reconcile
@@ -2492,6 +2952,8 @@ def main(argv=None):
     p.add_argument("--notes", default=None)
     p.add_argument("--allow-exec", action="store_true")
     p.add_argument("--confirm-migrated", action="store_true")
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
+    p.add_argument("--touched-paths", nargs="*", default=None, help="paths to add to tracked scope")
     p.add_argument("--workspace", default=".")
 
     # next
@@ -2502,29 +2964,44 @@ def main(argv=None):
     p = sub.add_parser("block", help="mark a step blocked")
     p.add_argument("--step", required=True)
     p.add_argument("--reason", default="")
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     p = sub.add_parser("unblock", help="unmark a step blocked")
     p.add_argument("--step", required=True)
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     # track / untrack
     p = sub.add_parser("track", help="track explicit paths")
     p.add_argument("--paths", nargs="+", required=True)
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     p = sub.add_parser("untrack", help="untrack explicit paths")
     p.add_argument("--paths", nargs="+", required=True)
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
     p.add_argument("--workspace", default=".")
 
     # doctor
     p = sub.add_parser("doctor", help="validate/repair state")
     p.add_argument("--repair", action="store_true", help="repair state")
+    p.add_argument("--force-stale-lock", action="store_true", help="explicitly break ambiguous locks")
+    p.add_argument("--all", action="store_true", help="audit the full workspace walk (not just tracked/scoped paths)")
     p.add_argument("--workspace", default=".")
 
     # restore
     p = sub.add_parser("restore", help="restore from a historical snapshot")
-    p.add_argument("--to", default=None, help="target timestamp (seconds)")
+    p.add_argument("--to", default=None, help="exact snapshot id/file, or target timestamp (seconds)")
+    p.add_argument("--at", default=None, help="target timestamp (seconds) for fuzzy time selection")
+    p.add_argument("--confirm", action="store_true", help="confirm fuzzy time selection")
+    p.add_argument("--if-rev", type=int, default=None, help="CAS: refuse to write if current rev != N")
+    p.add_argument("--workspace", default=".")
+
+    # history
+    p = sub.add_parser("history", help="list historical snapshots")
+    p.add_argument("action", choices=["list"], help="history action")
+    p.add_argument("--limit", type=int, default=None, help="keep at most N snapshots")
     p.add_argument("--workspace", default=".")
 
     # diff
@@ -2551,7 +3028,7 @@ def main(argv=None):
         "next": _cmd_next, "block": _cmd_block, "unblock": _cmd_unblock,
         "track": _cmd_track, "untrack": _cmd_untrack,
         "doctor": _cmd_doctor, "restore": _cmd_restore, "diff": _cmd_diff,
-        "evidence": _cmd_evidence,
+        "history": _cmd_history, "evidence": _cmd_evidence,
     }
     return handlers[args.cmd](args)
 

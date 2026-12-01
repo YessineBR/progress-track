@@ -18,7 +18,7 @@ STDLIB = {
     "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib",
     "pickle", "platform", "pprint", "random", "re", "shlex", "shutil", "signal",
     "socket", "sqlite3", "statistics", "string", "struct", "subprocess", "sys",
-    "tempfile", "textwrap", "time", "tokenize", "typing", "unittest", "urllib",
+    "tempfile", "textwrap", "threading", "time", "tokenize", "typing", "unittest", "urllib",
     "uuid", "xml", "xmlrpc", "zipfile", "zoneinfo",
 }
 

@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.1.1] — release-candidate reliability hardening
+
+### Added
+- `.agent/lock/` metadata: owner id, pid, command, started_at, heartbeat_at
+  (heartbeat refreshes across long `check`s and quality gates).
+- `--if-rev N` CAS on begin/finish/approve/block/unblock/track/untrack/restore
+  (returns `{"ok":false,"err":"conflict","current_rev":...,"your_rev":...}`).
+- Lock TTL defaults to `max(900, exec_timeout + 120)` — long-running ops can hold
+  the lock. Ambiguous locks are left alone (never broken merely because a short
+  TTL expired); `doctor --force-stale-lock` explicitly breaks ambiguous ones.
+- `history list` command: name, ts, rev, schema, ev_seq, ev_hash, has_mf, plan_count.
+- Real hash chain when `policy.hash_chain=true`: entries store `chain: {prev, hash}`
+  (full 64-hex); `hash = sha256(prev + canonical_entry_bytes)`. `doctor` verifies
+  the chain by recomputation; payload/seq/src/prev-link tampering fails doctor.
+- `done_unverified` is not clean DONE: `next()` deps require clean `done` by
+  default (opt-in via `policy.allow_unverified_deps`); plan completion requires
+  all steps clean `done`, otherwise reports `complete_unverified`.
+- Counts split in `brief`: done / done_unverified / pending / blocked / in_progress.
+- `restore`: exact snapshot id/file via `--to`, fuzzy time selection via
+  `--at` + `--confirm`; backups current state first; restores cp and mf together
+  when a paired mf exists; rebuilds scoped manifest with a warning when mf is
+  missing; new forward rev (`max(current_rev, snapshot_rev) + 1`); never touches
+  workspace files; validates evidence refs + doctor-style validation after restore.
+- `verify --all` for an explicit workspace walk (scoped default, no silent fallback).
+- Manifest `scoped` policy: declared-only by default, empty set warns.
+- Clean plan completion requires gates not-engine-run (or unrun gates) to report
+  `complete_unverified` — not a clean claim.
+- Engine path caching: `env.json` records the resolved interpreter + engine path +
+  skills layout.
+- CI: Windows + macOS runners (3.10–3.13 on Linux kept).
+
+### Fixed / Changed
+- All state-mutating commands run under the portable lock (init, save, begin, check,
+  finish, approve, block, unblock, track, untrack, doctor --repair, restore,
+  reconcile). No process-kill is ever used.
+- Evidence seqs stay monotonic under concurrent appends (lock-serialized).
+- Restore never rolls rev backward; restore preserves the append-only evidence log.
+- Migration downgrades old DONE entries without engine/user evidence to
+  `done_unverified`; rev preserved or safely initialized.
+- `save`/`finish` accept `touched_paths` and add them to tracked scope.
+- `begin` records `wip.paths` for artifact steps; missing paths warns
+  `unscoped_step`.
+- Lock TTL no longer defaults to a short 120s; exec_timeout+120 at minimum.
+- Removed silent scoped→full-walk fallback (scoped empty → warn, track nothing).
+- `doctor --all` for broader audit; not the default.
+- Removed stale 16-hex hash-chain format; now full 64-hex.
+
 ## [1.1.0] — hardened checkpoint engine
 
 ### Added

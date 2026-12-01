@@ -69,6 +69,32 @@ docs/                   # architecture + provenance
 .github/workflows/      # CI: runs the test suite on push/PR
 ```
 
+## Known limits (honest)
+
+- **Scoped manifest is opt-in.** Declared paths come from `v.paths`, `wip.paths`, and
+  `tracked`. Untracked files are NOT walked by default — `verify --all` or `manifest:"all"`
+  is required for a full walk. Leaving scoped empty means the manifest is empty.
+- **`done_unverified` is not clean DONE.** Migrated old DONE entries and steps
+  completed without evidence become `done_unverified`; deps require clean `done`
+  by default. Plan completion is NOT clean until every step is clean `done`.
+- **`restore` covers the record only.** Workspace files are never touched; the
+  manifest is restored or rebuilt, the evidence log is never pruned. Backup lives
+  in `.agent/backup/`.
+- **History is bounded to 10 snapshots.** Older history is unrecoverable.
+- **Redaction is pattern-based.** It does not catch every secret format, only the
+  documented patterns.
+- **Hash chain (hash_chain=true) is integrity, not a signature.** It detects
+  accidental corruption and tampering — not wholesale adversarial edits outside
+  the ev.log file.
+- **Exec safety is conservative.** `test` specs and quality gates run only with
+  `--allow-exec` AND policy `allow_exec`. The engine never invokes a tool without
+  explicit opt-in. Migrated steps additionally require `--confirm-migrated`.
+- **Lock is advisory.** `mkdir`-based; on platforms where it misbehaves, concurrent
+  readers may proceed; writes fail with `lock held by active session` rather than
+  corrupt state. No process-killing; no OS-specific signals.
+- **`npx skills add` from a local path is a smoke test, not a publication channel.**
+  For a real distribution, publish to a registry or distribute the skill folder.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

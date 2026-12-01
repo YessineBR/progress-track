@@ -13,10 +13,10 @@ plan state and travels inside the skill bundle.
     mf.json      # file manifest: path -> { s: size, m: mtime, h: full sha256,
                  #                         mns: mtime_ns, mode: full|sampled|legacy }
     ev.log       # append-only evidence log, line-referenced (ev:N refs)
-    history/     # last 10 atomic snapshots (oldest pruned)
-    backup/      # migration / corruption backups (incl. v1 -> v2)
-    env.json     # runtime receipts (python interpreter, platform, ts)
-    lock/        # mkdir-based advisory lock (pid + ts inside)
+    history/     # last 10 atomic snapshots (oldest pruned) — stores cp + mf + rev/schema/ev_seq/ev_hash/timestamp
+    backup/      # migration / corruption / current-state backups (incl. v1 -> v2)
+    env.json     # runtime receipts (resolved interpreter + engine path, platform, ts)
+    lock/        # mkdir-based advisory lock (owner id, pid, command, started_at, heartbeat_at)
     .gitignore   # contains "*" — everything git-ignored
 ```
 
@@ -57,9 +57,19 @@ plan state and travels inside the skill bundle.
 - **track / untrack** — explicitly track paths (shape the manifest's scoped
   mode; untracked paths still get walked on the first manifest write).
 - **doctor** — validate + (optionally) repair: plan validation, manifest drift,
-  wip sanity, stale lock detection, git warning. Prunes nothing on read.
-- **restore** — roll `cp.json` back to the newest snapshot at or before a target
-  timestamp. Preserves the current state in history.
+  wip sanity, stale lock detection, hash-chain verification, git warning. `--repair`
+  normalizes statuses and rewrites cp.json. `--force-stale-lock` explicitly breaks an
+  ambiguous lock (missing/corrupt lock.json). `--all` broadens the audit to the full
+  workspace walk (not scoped). Prunes nothing on read.
+- **restore** — roll `cp.json` forward to a snapshot's record: `--to <id>` exact id,
+  `--at <timestamp>` fuzzy (requires `--confirm`), or no args = latest snapshot.
+  Backs up the current state, never touches workspace files, prefers the paired mf
+  from the snapshot and falls back to a scoped rebuild with a warning, creates a
+  NEW forward rev (`max(current_rev, snapshot_rev) + 1`), preserves the evidence log
+  append-only, validates evidence refs and runs doctor-style validation after restore.
+  `--if-rev N` CAS guard.
+- **history** — read-only listing of snapshots (`history list`): name, ts, rev,
+  schema, ev_seq, ev_hash, has_mf, plan_count. `--limit N`.
 - **diff** — compare current state vs a snapshot (defaults: earliest snapshot):
   status/completed diffs.
 - **evidence** — read evidence lines (with `--seq`, `--step`, `--src`, `--limit`).
@@ -83,11 +93,23 @@ named in the warnings; `strict_evidence` refuses the save instead. Never kept
   1 MB + last 1 MB), then flagged `mode: sampled`; `verify --deep` forces full.
 - Missing files keep their entry with the original values so the warning
   (`Missing: x`) persists across saves — never silently dropped.
-- Scoped manifest by default: union of `v.paths` + `wip.paths` + `tracked`
-  (falls back to walking the workspace when empty). `manifest: "all"` walks
-  every file.
+- Scoped manifest by default: union of `v.paths` + `wip.paths` + `tracked`.
+  No silent fallback to full walk — if scoped has no declared paths, the manifest
+  is empty and the caller is warned. `manifest: "all"` walks every file.
 - Deleted-and-recreated files are detected by size+mtime, not by whether a hash
   was stored.
+
+## Locks & CAS
+
+All mutating commands (`init`, `save`, `begin`, `check`, `finish`, `approve`,
+`block`/`unblock`, `track`/`untrack`, `reconcile`, `doctor --repair`, `restore`) run
+under a portable lock (`.agent/lock/`). Concurrent writers either proceed or see a
+`lock held by active session` error; no process-kill is ever used. Lock TTL defaults
+to `max(900, exec_timeout + 120)` — long `check`s/quality gates can hold the lock
+safely — and is always at least `exec_timeout + 120`. Stale locks are broken only
+when clearly stale; ambiguous locks (missing/corrupt lock.json) are left to
+`doctor --force-stale-lock`. Every mutating command supports `--if-rev N` for CAS
+(conflict on stale `N`).
 
 ## Why it survives compaction
 
@@ -106,20 +128,21 @@ python checkpoint.py init    [--goal G] [--plan-file F] [--policy-file F] [--mig
 python checkpoint.py brief   [--workspace DIR]
 python checkpoint.py load    [--full] [--workspace DIR]
 python checkpoint.py save    --input F|- [--if-rev N] [--allow-exec] [--confirm-migrated] [--workspace DIR]
-python checkpoint.py verify  [--paths P [P ...]] [--deep] [--workspace DIR]
+python checkpoint.py verify  [--paths P [P ...]] [--deep] [--all] [--workspace DIR]
 python checkpoint.py status  [--workspace DIR]
 python checkpoint.py check   --step ID [--allow-exec] [--confirm-migrated] [--workspace DIR]
-python checkpoint.py approve --step ID --by NAME [--note "..."] [--workspace DIR]
-python checkpoint.py begin   [--step ID] [--intent "..."] [--workspace DIR]
+python checkpoint.py approve --step ID --by NAME [--note "..."] [--if-rev N] [--workspace DIR]
+python checkpoint.py begin   [--step ID] [--intent "..."] [--paths P ...] [--if-rev N] [--workspace DIR]
 python checkpoint.py reconcile [--step ID] [--intent "..."] [--workspace DIR]
-python checkpoint.py finish  [--step ID] [--notes "..."] [--allow-exec] [--confirm-migrated] [--workspace DIR]
+python checkpoint.py finish  [--step ID] [--notes "..."] [--allow-exec] [--confirm-migrated] [--if-rev N] [--touched-paths P ...] [--workspace DIR]
 python checkpoint.py next    [--workspace DIR]
-python checkpoint.py block   --step ID --reason "..." [--workspace DIR]
-python checkpoint.py unblock --step ID [--workspace DIR]
-python checkpoint.py track   --paths P ... [--workspace DIR]
-python checkpoint.py untrack --paths P ... [--workspace DIR]
-python checkpoint.py doctor  [--repair] [--workspace DIR]
-python checkpoint.py restore [--to TIMESTAMP] [--workspace DIR]
+python checkpoint.py block   --step ID --reason "..." [--if-rev N] [--workspace DIR]
+python checkpoint.py unblock --step ID [--if-rev N] [--workspace DIR]
+python checkpoint.py track   --paths P ... [--if-rev N] [--workspace DIR]
+python checkpoint.py untrack --paths P ... [--if-rev N] [--workspace DIR]
+python checkpoint.py doctor  [--repair] [--force-stale-lock] [--all] [--workspace DIR]
+python checkpoint.py restore [--to IDENTIFIER|TIMESTAMP] [--at TIMESTAMP] [--confirm] [--if-rev N] [--workspace DIR]
+python checkpoint.py history list [--limit N] [--workspace DIR]
 python checkpoint.py diff    [--from A] [--to B] [--workspace DIR]
 python checkpoint.py evidence [--seq N] [--step ID] [--src SRC] [--limit N] [--workspace DIR]
 python checkpoint.py --version
@@ -169,8 +192,13 @@ outputs inside the cap.
 
 `[seq][ts] step type src {json}` — append-only, single-line JSON, redacted on
 write (secrets like `sk-…`, `ghp_…`, `AKIA…`, bearer tokens, passwords, API
-keys). Optional `chain: {prev: <16-hex>}` is included for hash-chain
-integrity (`policy.hash_chain`). `c` entries in `cp.json` carry
+keys). When `policy.hash_chain` is true, every evidence line stores
+`chain: {prev: full-64hex, hash: full-64hex}` — `hash = sha256(prev_hash +
+canonical_entry_bytes)` (canonical = sorted JSON of `{seq, ts, step, type, src,
+data}` excluding `chain`). `prev` is the previous line's stored `hash`, or
+`GENESIS` (`sha256(b"GENESIS")`) for the first line. `doctor` verifies the chain by
+recomputation; tampering with payload, seq, src, or the prev link fails doctor.
+`c` entries in `cp.json` carry
 `l: "ev:A-B"` (older `ev.log:A-B` also resolves) covering that step's lines.
 `src` is `engine` / `agent` / `user`; only `engine` and `user` keep a step
 `done` without downgrade.

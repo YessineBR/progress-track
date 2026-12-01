@@ -149,13 +149,15 @@ class TestManifest(Tmp):
         # initial file set
         (self.ws / "a.txt").write_text("a", encoding="utf-8")
         (self.ws / "b.txt").write_text("b", encoding="utf-8")
-        self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending"}])
+        self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending",
+                                         "v": {"type": "artifact", "paths": ["a.txt", "b.txt"], "checks": []}}])
         mf_before = read_json(self.plugin.mf_file)
 
         # save: unchanged -> hash reused (same hash value)
         save = self.plugin.save(
             goal="G",
-            plan=[{"id": "c1", "d": "D", "s": "in_progress"}],
+            plan=[{"id": "c1", "d": "D", "s": "in_progress",
+                   "v": {"type": "artifact", "paths": ["a.txt", "b.txt"], "checks": []}}],
             summary="progress",
         )
         self.assertTrue(save["ok"])
@@ -234,7 +236,8 @@ class TestVerify(Tmp):
     def test_verify_reports_missing_changed_unchanged(self):
         (self.ws / "keep.txt").write_text("keep", encoding="utf-8")
         (self.ws / "gone.txt").write_text("gone", encoding="utf-8")
-        self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending"}])
+        self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending",
+                                         "v": {"type": "artifact", "paths": ["keep.txt", "gone.txt"], "checks": []}}])
         # init captured baseline manifest for files existing at that time
         (self.ws / "new.txt").write_text("new", encoding="utf-8")  # new file, untracked
         (self.ws / "keep.txt").write_text("keep-v2", encoding="utf-8")  # changed
