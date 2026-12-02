@@ -112,7 +112,7 @@ I'm genuinely open to contributions and ideas. I build what I need, but I'm happ
 
 ## Attribution
 
-I built this with AI assistance — mostly GLM-5.3 Flash and others. I'm the guide and the tester. The design decisions, the spec, the testing, the iteration — that was real work.
+I built this with AI assistance — Inkling2 Mini. I'm the guide and the tester. The design decisions, the spec, the testing, the iteration — that was real work.
 
 If this genuinely helps you, I'd appreciate attribution. Not because I wrote every line, but because someone had to decide what to build and how to build it.
 
