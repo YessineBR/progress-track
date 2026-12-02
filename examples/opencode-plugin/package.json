@@ -4,6 +4,7 @@
   "description": "OpenCode plugin that gates mutating tools until checkpoint load/brief ran this session",
   "type": "module",
   "license": "MIT",
+  "author": "YessineBR",
   "private": true,
   "main": "./index.ts",
   "exports": {

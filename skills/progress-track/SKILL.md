@@ -9,6 +9,8 @@ description: >
   migrate my progress tracking, convert my plan, or "where should I start".
   Never trusts conversation memory.
 license: MIT
+metadata:
+  author: YessineBR
 ---
 
 # Progress Track
