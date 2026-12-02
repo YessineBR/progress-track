@@ -210,6 +210,7 @@ def from_(plugin, source=None, to=None, dry_run=False, force=False, stdin_mode=F
             "mf": {"ok": True}, "err": None, "fresh": False,
             "wip": None, "blockers": [], "tracked": [],
             "migrated": True,
+            "plan_origin": "user",
         }
         try:
             entries, mf_warnings = plugin._build_manifest(state=state, deep=False, policy=pol)

@@ -363,5 +363,93 @@ class TestHistorySnapshotUniqueness(Tmp):
         self.assertGreaterEqual(len(names), 3)
 
 
+class TestPlanCommand(Tmp):
+    """The plan command: sets the current plan from a JSON plan file."""
+
+    def test_plan_command_exists(self):
+        r = subprocess.run(
+            [sys.executable, str(ENGINE_PY), "plan", "--help"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("--input", r.stdout)
+
+    def test_plan_accepts_steps_key(self):
+        self.plugin.init(goal="G", plan=[{"id": "a", "d": "A", "s": "pending"}])
+        plan_file = self.ws / "plan.json"
+        plan_file.write_text(json.dumps({
+            "goal": "G2",
+            "steps": [{"id": "b", "d": "B", "s": "pending"}],
+        }), encoding="utf-8")
+        from progress_track.cli import _extract_plan
+        obj, err = (json.loads(plan_file.read_text(encoding="utf-8")), None)
+        plan, err = _extract_plan(obj)
+        self.assertIsNone(err)
+        r = self.plugin.plan(plan, goal="G2")
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(r["total_steps"], 1)
+        st = self.plugin._load_state()[0]
+        self.assertEqual([x["id"] for x in st["p"]], ["b"])
+        self.assertEqual(st["plan_origin"], "user")
+
+    def test_plan_accepts_plan_key(self):
+        self.plugin.init(goal="G", plan=[{"id": "a", "d": "A", "s": "pending"}])
+        r = self.plugin.plan([{"id": "b", "d": "B", "s": "pending"}], goal="G2")
+        self.assertTrue(r.get("ok"), r)
+        st = self.plugin._load_state()[0]
+        self.assertEqual([x["id"] for x in st["p"]], ["b"])
+        self.assertEqual(st["plan_origin"], "user")
+
+    def test_plan_preserves_completed_steps(self):
+        self.plugin.init(goal="G", plan=[{"id": "a", "d": "A", "s": "pending"}])
+        self.plugin.save(plan=[{"id": "a", "d": "A", "s": "done"}],
+                         completed=[{"id": "a", "e": "done"}])
+        done_ids = {c["id"] for c in (self.plugin._load_state()[0].get("c") or [])}
+        self.assertIn("a", done_ids)
+        r = self.plugin.plan([{"id": "a", "d": "A", "s": "pending"}, {"id": "b", "d": "B", "s": "pending"}])
+        self.assertTrue(r.get("ok"), r)
+        st = self.plugin._load_state()[0]
+        self.assertIn("a", {c["id"] for c in (st.get("c") or [])})
+        self.assertIn("b", {p["id"] for p in (st.get("p") or [])})
+
+    def test_plan_rejects_without_state(self):
+        fresh = CheckpointPlugin(self.ws)
+        # no .agent/ created yet
+        self.assertFalse(fresh.cp_file.exists())
+        r = fresh.plan([{"id": "a", "d": "A", "s": "pending"}])
+        self.assertFalse(r.get("ok"))
+        self.assertIn("init first", r.get("error", ""))
+
+
+class TestPlanKeyInInit(Tmp):
+    """init --plan-file must accept both 'steps' and 'plan' keys."""
+
+    def _run_init(self, key):
+        plan_file = self.ws / "plan.json"
+        plan_file.write_text(json.dumps({
+            "goal": "G",
+            key: [{"id": "a", "d": "A", "s": "pending"}],
+        }), encoding="utf-8")
+        r = subprocess.run(
+            [sys.executable, str(ENGINE_PY), "init", "--plan-file", str(plan_file), "--workspace", str(self.ws)],
+            capture_output=True, text=True, timeout=60,
+        )
+        return r
+
+    def test_init_accepts_steps_key(self):
+        r = self._run_init("steps")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual([p["id"] for p in out["plan"]], ["a"])
+
+    def test_init_accepts_plan_key(self):
+        r = self._run_init("plan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual([p["id"] for p in out["plan"]], ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()

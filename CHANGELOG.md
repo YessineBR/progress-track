@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.3] — `plan` command + schema-key compatibility
+
+### Added
+- `checkpoint.py plan --input <file>` — sets the current plan from a JSON plan file, preserving completed steps that still exist in the new plan; requires existing state (`init` first); records `plan_origin` (`user` / `llm`)
+- Tests for the `plan` command (existence, both key styles, completion preservation, no-state refusal, init key compat)
+
+### Changed
+- All plan-loading paths (`init --plan-file`, `plan --input`, `save`) accept both `steps` and `plan` keys — `steps` for backward compatibility
+- `plan_origin` is now tracked in `cp.json` (new top-level field; `user` when the plan is explicitly provided, `llm` otherwise)
+- Engine version 1.2.2 → 1.2.3
+
+### Notes
+- No external behavior change in existing commands; all 143 tests pass
+
+
 ## [1.2.2] — modular package structure + audit fixes
 
 ### Changed

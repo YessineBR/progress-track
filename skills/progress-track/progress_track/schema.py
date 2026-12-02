@@ -89,6 +89,7 @@ def fresh_state(err=None):
         "sp": "", "s": "", "pol": dict(DEFAULT_POLICY),
         "mf": {"ok": True}, "err": err, "fresh": True,
         "wip": None, "blockers": [], "tracked": [], "migrated": False,
+        "plan_origin": None,
     }
 
 
@@ -162,6 +163,7 @@ def normalize_state(obj):
         "blockers": blockers,
         "tracked": tracked,
         "migrated": bool(obj.get("migrated")),
+        "plan_origin": obj.get("plan_origin") if obj.get("plan_origin") in ("user", "llm") else None,
     }
 
 
@@ -219,6 +221,7 @@ def migrate_v1(raw, backup_dir, engine_steps, user_steps):
         "blockers": [],
         "tracked": [],
         "migrated": True,
+        "plan_origin": "user",
     }
 
 

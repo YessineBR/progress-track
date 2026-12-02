@@ -616,6 +616,7 @@ class CheckpointPlugin:
             "fresh": False, "err": None, "wip": None, "blockers": [],
             "tracked": [],
             "migrated": bool(migrate_from),
+            "plan_origin": "user",
         }
         entries, mf_warnings = self._build_manifest(state=state, deep=False, policy=pol)
         state["mf"] = {"ok": not mf_warnings} if not mf_warnings else {"w": mf_warnings}
@@ -635,6 +636,81 @@ class CheckpointPlugin:
             "files_tracked": len(entries),
             "w": (warnings + mf_warnings) if (warnings or mf_warnings) else None,
         }
+
+    # -- 2a. plan ──────────────────────────────────────────────────────
+
+    def plan(self, plan, goal=None, base_rev=None):
+        """Set the current plan from a JSON plan. Preserves completed steps
+        that still exist in the new plan. Requires existing state."""
+        with self._with_lock("plan") as session:
+            if session.get("warning") == "lock held by active session":
+                return {"ok": False, "error": "lock held by active session",
+                        "workspace": str(self.workspace)}
+            if not self.cp_file.exists():
+                return {"ok": False, "error": "no .agent/ — run init first",
+                        "workspace": str(self.workspace)}
+            cur, kind = self._load_state()
+            err = self._validate_plan(plan)
+            if err:
+                return {"ok": False, "error": err, "workspace": str(self.workspace)}
+            # normalize items (same defaults as init/save)
+            plan_list = [dict(x) for x in plan]
+            if not any(isinstance(x, dict) and x.get("rank") is not None for x in plan_list):
+                for i, item in enumerate(plan_list):
+                    if item.get("rank") is None:
+                        item["rank"] = i + 1
+            for item in plan_list:
+                if item.get("effort") is None:
+                    item["effort"] = 3
+                if item.get("deps") is None:
+                    item["deps"] = []
+            # preserve completed entries that still exist in the new plan
+            new_ids = {x.get("id") for x in plan_list if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]}
+            kept = []
+            for entry in (cur.get("c") or []):
+                if not (isinstance(entry, dict) and isinstance(entry.get("id"), str)):
+                    continue
+                if entry["id"] in new_ids:
+                    kept.append(dict(entry))
+            refs = self._evidence_refs({e["id"] for e in kept})
+            for entry in kept:
+                entry["l"] = refs.get(entry["id"])
+            # drop wip if it references a step no longer in the plan
+            wip = cur.get("wip")
+            if isinstance(wip, dict) and wip.get("step") and wip.get("step") not in new_ids:
+                wip = None
+            # drop blockers that no longer exist
+            blockers = [b for b in (cur.get("blockers") or [])
+                        if isinstance(b, dict) and b.get("id") in new_ids]
+            cs = self._next_step(plan_list)
+            # plan_origin: "user" when the plan was explicitly provided to this
+            # call (file/stdin via plan --input); "llm" for engine-created state.
+            state = {
+                "v": SCHEMA, "rev": (cur.get("rev") or 1) + 1,
+                "g": goal if isinstance(goal, str) and goal.strip() else (cur.get("g") or None),
+                "p": plan_list, "cs": cs, "c": kept,
+                "sp": cur.get("sp") or "", "s": cur.get("s") or "",
+                "pol": cur.get("pol") or dict(DEFAULT_POLICY),
+                "mf": {"ok": True}, "err": None, "fresh": False,
+                "wip": wip, "blockers": blockers,
+                "tracked": list(dict.fromkeys(cur.get("tracked") or [])),
+                "migrated": bool(cur.get("migrated")),
+                "plan_origin": "user",
+            }
+            store, _ = self._load_manifest()
+            entries, manifest_warnings = self._build_manifest(state=state, store=store, policy=state["pol"])
+            warnings = manifest_warnings
+            state["mf"] = {"w": manifest_warnings} if manifest_warnings else {"ok": True}
+            self._write_cp(state)
+            io._atomic_write_json(self.mf_file, entries)
+            self._snapshot_history(state)
+            return {
+                "ok": True, "next": cs, "total_steps": len(plan_list),
+                "plan_origin": "user", "n_completed": len(kept),
+                "rev": state["rev"],
+                "w": warnings if warnings else None,
+                "workspace": str(self.workspace),
+            }
 
     def _find_old_records(self):
         found = []
@@ -1083,6 +1159,7 @@ class CheckpointPlugin:
                 "blockers": cur.get("blockers") or [],
                 "tracked": list(dict.fromkeys(cur.get("tracked") or [])),
                 "migrated": cur.get("migrated") or False,
+                "plan_origin": "user" if plan is not None else (cur.get("plan_origin") or None),
             }
             # touched paths -> scoped tracked set
             if touched_paths:

@@ -2,7 +2,7 @@
 import hashlib
 
 SCHEMA = 2
-ENGINE_VERSION = "1.2.2"
+ENGINE_VERSION = "1.2.3"
 DEFAULT_POLICY = {
     "auto": True,
     "order": "easy_first",

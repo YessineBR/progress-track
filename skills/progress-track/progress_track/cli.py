@@ -32,6 +32,22 @@ def _json_from_input(value, workspace):
     return _load_json(_resolve_input_path(value, workspace))
 
 
+
+def _extract_plan(obj):
+    """Extract a plan list from a JSON input. Accepts a bare array or an
+    object with a 'steps' or 'plan' array (both are valid)."""
+    if isinstance(obj, list):
+        return obj, None
+    if isinstance(obj, dict):
+        steps = obj.get("steps")
+        if isinstance(steps, list):
+            return steps, None
+        plan = obj.get("plan")
+        if isinstance(plan, list):
+            return plan, None
+        return None, "input must be a JSON array or an object with a 'steps' or 'plan' array"
+    return None, "input must be a JSON object or array"
+
 def _cmd_init(args):
     plugin = CheckpointPlugin(args.workspace)
     obj = None
@@ -42,15 +58,12 @@ def _cmd_init(args):
         if err:
             _print_json({"ok": False, "error": "plan file: " + err})
             return 1
-        if isinstance(obj, list):
-            plan = obj
-        elif isinstance(obj, dict) and isinstance(obj.get("plan"), list):
-            plan = obj["plan"]
-            if goal is None and isinstance(obj.get("goal"), str):
-                goal = obj["goal"]
-        else:
-            _print_json({"ok": False, "error": "plan file must be a JSON array or an object with a 'plan' array"})
+        plan, err = _extract_plan(obj)
+        if err:
+            _print_json({"ok": False, "error": err})
             return 1
+        if goal is None and isinstance(obj, dict) and isinstance(obj.get("goal"), str):
+            goal = obj["goal"]
     policy = None
     if args.policy_file:
         obj, err = _json_from_input(args.policy_file, args.workspace)
@@ -67,6 +80,23 @@ def _cmd_init(args):
     _print_json(result)
     return 0 if result.get("ok") else 2
 
+
+
+
+def _cmd_plan(args):
+    plugin = CheckpointPlugin(args.workspace)
+    obj, err = _json_from_input(args.input, args.workspace)
+    if err:
+        _print_json({"ok": False, "error": err})
+        return 1
+    plan, err = _extract_plan(obj)
+    if err:
+        _print_json({"ok": False, "error": err})
+        return 1
+    goal = obj.get("goal") if isinstance(obj, dict) else None
+    result = plugin.plan(plan, goal=goal)
+    _print_json(result)
+    return 0 if result.get("ok") else 2
 
 def _cmd_brief(args):
     plugin = CheckpointPlugin(args.workspace)
@@ -88,12 +118,13 @@ def _cmd_save(args):
     if err:
         _print_json({"ok": False, "error": err})
         return 1
-    if not isinstance(obj, dict):
-        _print_json({"ok": False, "error": "save input must be a JSON object"})
+    plan, err = _extract_plan(obj)
+    if err:
+        _print_json({"ok": False, "error": "save input must be a JSON object with a 'steps' or 'plan' array"})
         return 1
     result = plugin.save(
-        goal=obj.get("goal"),
-        plan=obj.get("plan"),
+        goal=obj.get("goal") if isinstance(obj, dict) else None,
+        plan=plan,
         current_step=obj.get("current_step"),
         completed=obj.get("completed"),
         scratchpad=obj.get("scratchpad"),
@@ -284,6 +315,12 @@ def main(argv=None):
     p.add_argument("--allow-exec", action="store_true")
     p.add_argument("--workspace", default=".", help="project workspace (default: cwd)")
 
+
+    # plan
+    p = sub.add_parser("plan", help="set the current plan from a JSON plan file")
+    p.add_argument("--input", required=True, metavar="F", help="JSON plan file, or '-' for stdin")
+    p.add_argument("--workspace", default=".")
+
     # brief
     p = sub.add_parser("brief", help="compact context output (~120 tokens)")
     p.add_argument("--workspace", default=".")
@@ -436,7 +473,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     handlers = {
-        "init": _cmd_init, "brief": _cmd_brief, "load": _cmd_load,
+        "init": _cmd_init, "plan": _cmd_plan, "brief": _cmd_brief, "load": _cmd_load,
         "save": _cmd_save, "verify": _cmd_verify, "status": _cmd_status,
         "check": _cmd_check, "approve": _cmd_approve,
         "begin": _cmd_begin, "reconcile": _cmd_reconcile, "finish": _cmd_finish,

@@ -2,173 +2,132 @@
 
 Owner: [@YessineBR](https://github.com/YessineBR/progress-track)
 
-A self-contained, domain-agnostic checkpoint skill that lets an agent resume
-multi-step work across crashes, session restarts, and context compaction.
-Git-optional, no network, no third-party deps — a pure-Python-stdlib engine
-travels inside the skill folder and needs nothing installed after you install
-the skill.
+## The problem I was solving
 
-## Install
+I'm running AI agents locally — opencode, Claude Code, Cursor, whatever. They're good at coding, but they forget things. Context windows fill up, sessions restart, and suddenly the agent is asking "what were we doing?" or claiming it finished something when it didn't.
+
+I needed a way for agents to track progress reliably, survive context compaction, and prove they actually did the work instead of just saying they did.
+
+## What this is
+
+progress-track is a checkpoint skill for AI agents. It's a state engine that lives in your project (`.agent/` directory) and tracks:
+
+- What the plan is
+- What's been done (with evidence)
+- What's in progress
+- What's next
+
+The agent calls it like a CLI tool. It's deterministic. It doesn't hallucinate. If the agent says "done," there's proof.
+
+It's pure-stdlib, no network, no dependencies. Git-optional. The whole thing travels inside the skill folder.
+
+## What it's not
+
+- It's **not a planner**. The agent still has to come up with the plan.
+- It's **not for teams**. One agent, one project. That's it.
+- It's **not production-grade**. I built it for myself and it works for me.
+- It's **not a UI**. Bring your own editor — this is a CLI with JSON output.
+
+## How it works
+
+1. Agent runs `checkpoint.py init` to set up state
+2. Agent runs `checkpoint.py plan --input <file>` if the plan needs re-scoping
+3. Agent runs `checkpoint.py begin --step <id>` before doing work
+4. Agent does the work
+5. Agent runs `checkpoint.py check --step <id>` to verify
+6. Agent runs `checkpoint.py finish --step <id>` to mark done
+7. Repeat
+
+The engine enforces that "done" requires evidence. No evidence, no done. `done_unverified` is not clean DONE — it's a downgrade you keep honest. No evidence, no done. Simple as that.
+
+One checkpoint per turn. Stop only on user instruction, plan completion, an unresolvable mismatch, or a verification failure.
+
+## Installation
 
 ```bash
-npx skills add YessineBR/progress-track
-# or with a picked skill from a multi-skill repo:
-npx skills add YessineBR/progress-track --skill progress-track -g
-
-# manual fallback: copy skills/progress-track/ into .agents/skills/progress-track/
+npx skills add YessineBR/progress-track --skill progress-track
 ```
 
-## Activation — necessary, not sufficient
-
-Installing the skill is necessary for agents to be *given* the skill; it is not
-what makes them *use* it. A `description:` is probabilistic — the harness may
-surface it, the model may skip it. For reliable activation, wire one of:
-
-1. **Description match** — the skill's own `description:` block. Free, probabilistic.
-2. **Always-on rule** — an `AGENTS.md` / `CLAUDE.md` / `.cursorrules` marker block,
-   installed with the bundled helper (below). Survives compaction; only reaches
-   agents that load rules files.
-3. **Harness hook** — an OpenCode/Claude Code/Cursor hook gating mutating tools
-   until `load` ran. Deterministic, requires wiring.
-
-A skill cannot force itself to be read. If you need a guarantee, wire a hook
-(`examples/opencode-plugin/` for OpenCode). See `docs/ACTIVATION.md`.
+Or copy manually:
 
 ```bash
-# install the always-on marker block (default harness: opencode)
+cp -r skills/progress-track ~/.agents/skills/progress-track
+```
+
+Then make activation real — a description is probabilistic, only a marker block or a hook survives compaction:
+
+```bash
+# always-on rule (survives compaction)
 python .agents/skills/progress-track/checkpoint.py install-rules --harness opencode
-# or globally, for every project on this machine:
-python .agents/skills/progress-track/checkpoint.py install-rules --harness claude --global
+# …or claude, or cursor
 ```
 
-`install-rules` appends the block idempotently, backs up the file first, never
-duplicates, and only touches the target file — the one intentional exception to
-the `.agent/`-only write rule.
+For a deterministic gate, wire a harness hook instead (`examples/opencode-plugin/`).
 
-## How it works — brief → execute one → check/verify → save
+## Usage
 
-```
-brief → execute one NOT STARTED checkpoint (easiest→hardest)
-      → run that checkpoint's "v" verification (check / verify)
-      → save with evidence
-      → repeat or stop
-```
+Read `SKILL.md`. It tells the agent what to do. The agent reads it, follows the protocol, and the engine enforces the rules.
 
-At session start, run the engine's `load` first — every session, before any
-other action. State lives in `<project>/.agent/` (compact `cp.json`,
-`mf.json` file manifest, append-only `ev.log`, `history/`, `backup/`). Your
-transcript is never trusted; the record is the only durable state.
+A typical loop looks like:
 
 ```bash
+python .agents/skills/progress-track/checkpoint.py brief --workspace .
 python .agents/skills/progress-track/checkpoint.py load --workspace .
+python .agents/skills/progress-track/checkpoint.py begin --step t1 --workspace .
+python .agents/skills/progress-track/checkpoint.py check --step t1 --workspace .
+python .agents/skills/progress-track/checkpoint.py finish --step t1 --workspace .
 python .agents/skills/progress-track/checkpoint.py status --workspace .
-python .agents/skills/progress-track/checkpoint.py verify --paths logo.png
-python .agents/skills/progress-track/checkpoint.py save --input /tmp/cp-save.json
 ```
 
-Done requires evidence. Unverified DONE is rejected (downgraded to `done_unverified`
-with a warning); only `src:engine` or `src:user` evidence keeps a step `done`. Unresolvable record/reality mismatch is reported and asked,
-never papered over. Stop only on user instruction, plan completion,
-unresolvable mismatch, or verification failure.
+Want to re-scope the plan? `checkpoint.py plan --input <file>` sets the plan, preserves completed steps that still exist, and requires existing state. Both `"plan"` and `"steps"` keys are accepted.
 
-## Provenance & gates
+## Migration
 
-Every evidence line is `src:engine` (check/verify ran it), `src:agent`
-(agent-asserted), or `src:user` (approve). Only the first two survive as
-`done` — agent-only evidence downgrades to `done_unverified`. `save --if-rev N`
-is a CAS guard; `restore --to TIMESTAMP` rolls back to a snapshot; `doctor`
-validates + optionally repairs state.
-
-## Migration — built in, no configuration needed
-
-Already have a `TODO.md`, `PROGRESS.md`, `PLAN.md`, or any markdown/JSON progress
-file? The skill migrates it — no user configuration, no manual setup.
+Got an old `TODO.md` or `PROGRESS.md`? The engine can migrate it:
 
 ```bash
-# 1. detect candidates (never writes)
-python .agents/skills/progress-track/checkpoint.py migrate --detect --workspace .
-
-# 2. preview what would be migrated
-python .agents/skills/progress-track/checkpoint.py migrate --from TODO.md --dry-run --workspace .
-
-# 3. migrate — backs up the original, never deletes or renames it
-python .agents/skills/progress-track/checkpoint.py migrate --from TODO.md --workspace .
+python .agents/skills/progress-track/checkpoint.py migrate --detect
+python .agents/skills/progress-track/checkpoint.py migrate --from TODO.md
 ```
 
-Supported sources: markdown checklists (`- [x]`), markdown tables (step + status +
-evidence + deps + rank/effort), JSON plans (`{goal, steps: [{id, desc, status,
-evidence, rank, effort, deps, v}]}`), plain-text markers (`DONE: …` / `IN PROGRESS: …`
-/ `TODO: …`), and anything else via best-effort parsing (one checkpoint per line).
-**Custom formats**: `migrate --stdin < structured.json`.
+It backs up the original, parses the format (markdown checklists, tables, JSON plans, plain-text markers), and creates a checkpoint plan. The original file is never touched.
 
-```bash
-# list backups / restore the original file from a backup
-python .agents/skills/progress-track/checkpoint.py migrate --list-backups --workspace .
-python .agents/skills/progress-track/checkpoint.py migrate --restore TODO.md.<timestamp> --workspace .
-```
+## Who this is for
 
-Migration warnings — no goal found (falls back to the filename), done with no
-evidence (marked `done_unverified`), unknown dependencies, unknown format
-(best-effort), default verification spec — are reported, never silently upgraded.
-The original file is never edited. See `docs/MIGRATION.md` for the full guide
-and troubleshooting.
+Developers running local AI agents who need reliable state tracking. If you're using opencode, Claude Code, Cursor, or any harness that can run shell commands, this works.
 
-## What's in the box
+It's not for everyone. If you don't run agents locally, you don't need this. If you're on a team with multiple agents, this isn't built for that (yet). If you want a pretty UI, this isn't that kind of tool.
 
-- `skills/progress-track/SKILL.md` — the skill (spec-compliant, full protocol)
-- `skills/progress-track/checkpoint.py` — the CLI entry point (thin launcher). The engine lives in `progress_track/` (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / history / evidence / install-rules / migrate)
-- `skills/progress-track/adapters/` — pre-built adapters (opencode / claude-code / cursor / generic) + per-harness always-on rule snippets (AGENTS.md / CLAUDE.md / cursorrules)
-- `tests/` — stdlib unittest suite (activation + hardening + migration), no deps
-- `examples/` — one example per domain + migration examples (markdown checklist / table / JSON plan) + a harness integration gate + an OpenCode plugin example
-- `docs/ACTIVATION.md` — the three activation levels and the claim that activation must be wired
-- `docs/ARCHITECTURE.md` — the state engine and why it survives compaction
-- `docs/MIGRATION.md` — the detailed migration guide (formats, examples, troubleshooting, custom format via `--stdin`)
-- `MIGRATION.md` (root) — the legacy init-time migration path (PATH A/B/C); kept for backward compatibility
+## Development
 
-## Repo layout
+143 tests pass and the suite is honest about what it covers — stdlib unittest, no deps, no network. It's been dogfooded on itself: installed, used, tested, fixed. It works.
 
-```
-skills/progress-track/   # installable skill bundle (SKILL.md + checkpoint.py + adapters/)
-tests/                   # stdlib unittest suite (no deps)
-examples/                # one example per domain + examples/migration/ + harness_integration.py + opencode-plugin/
-docs/                    # architecture + activation + migration (detailed guide)
-MIGRATION.md             # legacy init-time migration path (superseded by docs/MIGRATION.md)
-.github/workflows/        # CI: runs the test suite on push/PR
-```
+I guided the design, tested it, broke it, fixed it. The agent wrote most of the code. I wrote the spec and made the decisions.
 
-## Known limits (honest)
+## Contributing
 
-- **Scoped manifest is opt-in.** Declared paths come from `v.paths`, `wip.paths`, and
-  `tracked`. Untracked files are NOT walked by default — `verify --all` or `manifest:"all"`
-  is required for a full walk. Leaving scoped empty means the manifest is empty.
-- **`done_unverified` is not clean DONE.** Migrated old DONE entries and steps
-  completed without evidence become `done_unverified`; deps require clean `done`
-  by default. Plan completion is NOT clean until every step is clean `done`.
-- **`restore` covers the record only.** Workspace files are never touched; the
-  manifest is restored or rebuilt, the evidence log is never pruned. Backup lives
-  in `.agent/backup/`.
-- **History is bounded to 10 snapshots.** Older history is unrecoverable.
-- **Redaction is pattern-based.** It does not catch every secret format, only the
-  documented patterns.
-- **Hash chain (hash_chain=true) is integrity, not a signature.** It detects
-  accidental corruption and tampering — not wholesale adversarial edits outside
-  the ev.log file.
-- **Exec safety is conservative.** `test` specs and quality gates run only with
-  `--allow-exec` AND policy `allow_exec`. The engine never invokes a tool without
-  explicit opt-in. Migrated steps additionally require `--confirm-migrated`.
-- **Lock is advisory.** `mkdir`-based; on platforms where it misbehaves, concurrent
-  readers may proceed; writes fail with `lock held by active session` rather than
-  corrupt state. No process-killing; no OS-specific signals.
-- **`npx skills add` from a local path is a smoke test, not a publication channel.**
-  For a real distribution, publish to a registry or distribute the skill folder.
-- **Migration is best-effort on unknown formats.** One checkpoint per line; no
-  verification spec is invented beyond the default `exists`. Deps that reference
-  steps absent from the source are dropped with a warning, not recreated as ghosts.
-- **`--to <file>` is a file, not a workspace.** The manifest and the rest of the
-  runtime state still live in `.agent/`; `--to` only moves `cp.json` itself.
-- **Backup and restore do not delete the original.** Restoring re-materializes
-  the file content in its original location; the copy in `.agent/backup/` stays.
+Use it. Test it. Break it. If you find bugs, open an issue. If you have ideas, open a PR.
+
+I'm genuinely open to contributions and ideas. I build what I need, but I'm happy to collaborate if something resonates with others too.
+
+## Attribution
+
+I built this with AI assistance — mostly GLM-5.3 Flash and others. I'm the guide and the tester. The design decisions, the spec, the testing, the iteration — that was real work.
+
+If this genuinely helps you, I'd appreciate attribution. Not because I wrote every line, but because someone had to decide what to build and how to build it.
+
+If you can improve it, please do. Fork it, modify it, make it better. Just don't pretend you built it from scratch.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 YessineBR.
+MIT. Use it at your own risk — I'm not responsible if it breaks something.
+
+## Final note
+
+This is a tool I built for myself. It solves a real problem I had. If it solves a problem you have, great. If not, that's fine too.
+
+The AI agent ecosystem is moving fast. Tools like this will either become obsolete in six months or become foundational. I don't know which yet. But I needed it now, so I built it now.
+
+Use it if it helps. Improve it if you can. Just be honest about what it is.
+
+That's it. Thanks for reading.
