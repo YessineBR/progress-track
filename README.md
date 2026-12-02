@@ -1,5 +1,7 @@
 # progress-track
 
+Owner: [@YessineBR](https://github.com/YessineBR/progress-track)
+
 A self-contained, domain-agnostic checkpoint skill that lets an agent resume
 multi-step work across crashes, session restarts, and context compaction.
 Git-optional, no network, no third-party deps — a pure-Python-stdlib engine
@@ -9,9 +11,9 @@ the skill.
 ## Install
 
 ```bash
-npx skills add <owner>/progress-track
+npx skills add YessineBR/progress-track
 # or with a picked skill from a multi-skill repo:
-npx skills add <owner>/progress-track --skill progress-track -g
+npx skills add YessineBR/progress-track --skill progress-track -g
 
 # manual fallback: copy skills/progress-track/ into .agents/skills/progress-track/
 ```
@@ -169,4 +171,4 @@ MIGRATION.md             # legacy init-time migration path (superseded by docs/M
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 YessineBR.
