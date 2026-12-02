@@ -8,14 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import importlib.util
-
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "progress-track"
-spec = importlib.util.spec_from_file_location("checkpoint", SKILL_DIR / "checkpoint.py")
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
-CheckpointPlugin = engine.CheckpointPlugin
+if str(SKILL_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR))
+from progress_track import CheckpointPlugin
+import progress_track.io as pt_io
 
 ENGINE_PY = SKILL_DIR / "checkpoint.py"
 
@@ -303,10 +301,10 @@ class TestCompactionSurvival(Tmp):
 
 class TestGitOptional(unittest.TestCase):
     def test_behaves_without_git(self):
-        original = engine._git_available
-        original_head = engine._git_head
-        engine._git_available = lambda ws: False
-        engine._git_head = lambda ws: None
+        original = pt_io._git_available
+        original_head = pt_io._git_head
+        pt_io._git_available = lambda ws: False
+        pt_io._git_head = lambda ws: None
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 ws = Path(tmp)
@@ -319,8 +317,8 @@ class TestGitOptional(unittest.TestCase):
                 result = p.verify()
                 self.assertTrue(result["ok"] if loaded else False)
         finally:
-            engine._git_available = original
-            engine._git_head = original_head
+            pt_io._git_available = original
+            pt_io._git_head = original_head
 
 
 class TestDomainAgnostic(Tmp):

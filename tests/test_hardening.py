@@ -7,14 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import importlib.util
-
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "progress-track"
-spec = importlib.util.spec_from_file_location("checkpoint", SKILL_DIR / "checkpoint.py")
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
-CheckpointPlugin = engine.CheckpointPlugin
+if str(SKILL_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR))
+from progress_track import CheckpointPlugin
+from progress_track.io import _ensure_dirs  # noqa: F401  (used by tests)
 
 
 def write_json(path, obj):
@@ -45,7 +43,7 @@ class TestSchemaMigration(Tmp):
             "sp": "", "s": "",
             "pol": {"evidence_required": True},
         }
-        engine._ensure_dirs(self.plugin.agent)
+        _ensure_dirs(self.plugin.agent)
         self.plugin.cp_file.write_text(json.dumps(v1), encoding="utf-8")
         state = self.plugin.load()
         self.assertEqual(state["v"], 2)

@@ -2,6 +2,7 @@
 manifest scope, hash-chain verification, done_unverified semantics, approval honesty.
 Run with: python -m unittest discover -s tests -v
 """
+import sys
 import hashlib
 import json
 import shutil
@@ -11,14 +12,13 @@ import time
 import unittest
 from pathlib import Path
 
-import importlib.util
-
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "progress-track"
-spec = importlib.util.spec_from_file_location("checkpoint", SKILL_DIR / "checkpoint.py")
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
-CheckpointPlugin = engine.CheckpointPlugin
+if str(SKILL_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR))
+from progress_track import CheckpointPlugin
+from progress_track.evidence import parse_line  # noqa: F401  (used by tests)
+from progress_track.io import _ensure_dirs  # noqa: F401  (used by tests)
 
 
 def write_json(path, obj):
@@ -174,7 +174,7 @@ class TestLockConflict(Tmp):
         self.assertEqual(len(errors), 0)
         self.assertEqual(len(done), 4)
         text = self.plugin.ev_file.read_text(encoding="utf-8")
-        seqs = [engine._parse_line(l)["seq"] for l in text.splitlines() if l.strip()]
+        seqs = [parse_line(l)["seq"] for l in text.splitlines() if l.strip()]
         # strictly increasing, no duplicates
         self.assertEqual(seqs, list(range(1, len(seqs) + 1)), seqs)
 
@@ -318,7 +318,7 @@ class TestHashChain(Tmp):
         text = self.plugin.ev_file.read_text(encoding="utf-8")
         lines = [l for l in text.splitlines() if l.strip()]
         self.assertTrue(lines)
-        last = engine._parse_line(lines[-1])
+        last = parse_line(lines[-1])
         chain = last["data"].get("chain")
         self.assertIsInstance(chain, dict)
         self.assertEqual(len(chain["hash"]), 64)
@@ -367,7 +367,7 @@ class TestHashChain(Tmp):
         if len(lines) < 2:
             self.skipTest("fewer than two evidence lines")
         import re as _re
-        entry = engine._parse_line(lines[-1])
+        entry = parse_line(lines[-1])
         chain = dict(entry["data"].get("chain") or {})
         chain["prev"] = "0" * 64
         new_data = dict(entry["data"])
@@ -427,7 +427,7 @@ class TestDoneUnverified(Tmp):
             "cs": "b", "c": [], "sp": "", "s": "",
             "pol": {"evidence_required": True},
         }
-        engine._ensure_dirs(self.plugin.agent)
+        _ensure_dirs(self.plugin.agent)
         self.plugin.cp_file.write_text(json.dumps(v1), encoding="utf-8")
         state = self.plugin.load()
         by_id = {p["id"]: p for p in state["p"]}

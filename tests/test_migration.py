@@ -7,14 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import importlib.util
-
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "progress-track"
-spec = importlib.util.spec_from_file_location("checkpoint", SKILL_DIR / "checkpoint.py")
-engine = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(engine)
-CheckpointPlugin = engine.CheckpointPlugin
+if str(SKILL_DIR) not in sys.path:
+    sys.path.insert(0, str(SKILL_DIR))
+from progress_track import CheckpointPlugin
 
 ENGINE_PY = SKILL_DIR / "checkpoint.py"
 

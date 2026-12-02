@@ -19,6 +19,7 @@ STDLIB = {
     "pickle", "platform", "pprint", "random", "re", "shlex", "shutil", "signal",
     "socket", "sqlite3", "statistics", "string", "struct", "subprocess", "sys",
     "tempfile", "textwrap", "threading", "time", "tokenize", "typing", "unittest", "urllib",
+    "progress_track",
     "uuid", "xml", "xmlrpc", "zipfile", "zoneinfo",
 }
 
