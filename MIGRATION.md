@@ -1,8 +1,12 @@
-# Migration: old progress record → new engine
+# Migration (legacy, init-time path)
 
 One of the three paths — A, B or C — depending on what exists. See the
 "Init & migration procedure" in `skills/progress-track/SKILL.md` for the full
 protocol; this document covers what the engine does and what gets backed up.
+
+**Preferred path:** the dedicated `migrate` command (`checkpoint.py migrate --from <file>`).
+See `docs/MIGRATION.md` for the detailed guide — this page is kept for
+backward compatibility with workflows that used `init --migrate-from`.
 
 ## PATH A — a record already exists
 

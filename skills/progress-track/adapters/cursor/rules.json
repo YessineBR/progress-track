@@ -1,0 +1,21 @@
+{
+  "name": "progress-track",
+  "version": "1.0.0",
+  "description": "Always-on protocol for the progress-track engine — load first, begin before work, check before finish",
+  "scope": "project",
+  "always_apply": true,
+  "engine": ".agents/skills/progress-track/checkpoint.py",
+  "rules": [
+    "First action every session: run `checkpoint.py brief` (or `load`) — never trust conversation memory.",
+    "Per checkpoint: `next` → `begin --step <id>` (with `--paths`) → do the work → `check --step <id>` → `finish --step <id>`. Never mark done before check passes.",
+    "Never claim DONE without check passing — done requires engine or user evidence.",
+    "After compaction: re-run `brief`; never resume from conversation memory.",
+    "One checkpoint per turn; stop only on user instruction, plan completion, verification failure, or unresolvable mismatch.",
+    "Migrations: `migrate --detect` → present candidates → `migrate --from <file> --dry-run` → ask/confirm → `migrate --from <file>`; report warnings.",
+    "Never self-approve; never claim committed without checking git."
+  ],
+  "notes": [
+    "This is a reference rules file for Cursor (.cursor/rules/*.mdc). The engine is not auto-loaded; the agent runs checkpoint.py via the shell.",
+    "Pair with the always-on install (install-rules --harness cursor) for a marker block in .cursorrules."
+  ]
+}

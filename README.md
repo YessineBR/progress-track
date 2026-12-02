@@ -77,25 +77,61 @@ Every evidence line is `src:engine` (check/verify ran it), `src:agent`
 is a CAS guard; `restore --to TIMESTAMP` rolls back to a snapshot; `doctor`
 validates + optionally repairs state.
 
+## Migration — built in, no configuration needed
+
+Already have a `TODO.md`, `PROGRESS.md`, `PLAN.md`, or any markdown/JSON progress
+file? The skill migrates it — no user configuration, no manual setup.
+
+```bash
+# 1. detect candidates (never writes)
+python .agents/skills/progress-track/checkpoint.py migrate --detect --workspace .
+
+# 2. preview what would be migrated
+python .agents/skills/progress-track/checkpoint.py migrate --from TODO.md --dry-run --workspace .
+
+# 3. migrate — backs up the original, never deletes or renames it
+python .agents/skills/progress-track/checkpoint.py migrate --from TODO.md --workspace .
+```
+
+Supported sources: markdown checklists (`- [x]`), markdown tables (step + status +
+evidence + deps + rank/effort), JSON plans (`{goal, steps: [{id, desc, status,
+evidence, rank, effort, deps, v}]}`), plain-text markers (`DONE: …` / `IN PROGRESS: …`
+/ `TODO: …`), and anything else via best-effort parsing (one checkpoint per line).
+**Custom formats**: `migrate --stdin < structured.json`.
+
+```bash
+# list backups / restore the original file from a backup
+python .agents/skills/progress-track/checkpoint.py migrate --list-backups --workspace .
+python .agents/skills/progress-track/checkpoint.py migrate --restore TODO.md.<timestamp> --workspace .
+```
+
+Migration warnings — no goal found (falls back to the filename), done with no
+evidence (marked `done_unverified`), unknown dependencies, unknown format
+(best-effort), default verification spec — are reported, never silently upgraded.
+The original file is never edited. See `docs/MIGRATION.md` for the full guide
+and troubleshooting.
+
 ## What's in the box
 
 - `skills/progress-track/SKILL.md` — the skill (spec-compliant, full protocol)
-- `skills/progress-track/checkpoint.py` — the engine (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / history / evidence / install-rules)
-- `skills/progress-track/adapters/` — per-harness always-on rule snippets (AGENTS.md / CLAUDE.md / cursorrules)
-- `tests/` — stdlib unittest suite (activation + hardening included), no deps
-- `examples/` — one example per domain + a harness integration gate + an OpenCode plugin example
+- `skills/progress-track/checkpoint.py` — the engine (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / history / evidence / install-rules / migrate)
+- `skills/progress-track/adapters/` — pre-built adapters (opencode / claude-code / cursor / generic) + per-harness always-on rule snippets (AGENTS.md / CLAUDE.md / cursorrules)
+- `tests/` — stdlib unittest suite (activation + hardening + migration), no deps
+- `examples/` — one example per domain + migration examples (markdown checklist / table / JSON plan) + a harness integration gate + an OpenCode plugin example
 - `docs/ACTIVATION.md` — the three activation levels and the claim that activation must be wired
 - `docs/ARCHITECTURE.md` — the state engine and why it survives compaction
-- `MIGRATION.md` — from old `docs/progress.md` to the new engine
+- `docs/MIGRATION.md` — the detailed migration guide (formats, examples, troubleshooting, custom format via `--stdin`)
+- `MIGRATION.md` (root) — the legacy init-time migration path (PATH A/B/C); kept for backward compatibility
 
 ## Repo layout
 
 ```
 skills/progress-track/   # installable skill bundle (SKILL.md + checkpoint.py + adapters/)
 tests/                   # stdlib unittest suite (no deps)
-examples/                # one example per domain + harness_integration.py + opencode-plugin/
-docs/                   # architecture + activation + provenance
-.github/workflows/      # CI: runs the test suite on push/PR
+examples/                # one example per domain + examples/migration/ + harness_integration.py + opencode-plugin/
+docs/                    # architecture + activation + migration (detailed guide)
+MIGRATION.md             # legacy init-time migration path (superseded by docs/MIGRATION.md)
+.github/workflows/        # CI: runs the test suite on push/PR
 ```
 
 ## Known limits (honest)
@@ -123,6 +159,13 @@ docs/                   # architecture + activation + provenance
   corrupt state. No process-killing; no OS-specific signals.
 - **`npx skills add` from a local path is a smoke test, not a publication channel.**
   For a real distribution, publish to a registry or distribute the skill folder.
+- **Migration is best-effort on unknown formats.** One checkpoint per line; no
+  verification spec is invented beyond the default `exists`. Deps that reference
+  steps absent from the source are dropped with a warning, not recreated as ghosts.
+- **`--to <file>` is a file, not a workspace.** The manifest and the rest of the
+  runtime state still live in `.agent/`; `--to` only moves `cp.json` itself.
+- **Backup and restore do not delete the original.** Restoring re-materializes
+  the file content in its original location; the copy in `.agent/backup/` stays.
 
 ## License
 

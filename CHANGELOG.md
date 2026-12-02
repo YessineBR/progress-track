@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.2.0] — universal checkpoint skill with pre-built adapters and migration
+
+### Added
+- `checkpoint.py migrate` — the universal migration command (preferred over `init --migrate-from`):
+  - `--detect` — scans the workspace (root + docs/ + content-based) and returns `{candidates: [{path, format, confidence, preview}]}` — never writes
+  - `--from <file>` — parses any existing record (markdown checklists, markdown tables, JSON plans, plain-text markers, unknown best-effort) and writes the migrated state to `.agent/cp.json` (or `--to <file>`)
+  - `--from <file> --dry-run` — preview (goal, steps, warnings) with no writes
+  - `--from <file> --force` — overwrite an existing state (prior state is backed up first); without force, migrate refuses and reports the existing state
+  - `--list-backups` — lists migration backups with `{original, migrated_at, backup_path}`
+  - `--restore <backup>` — restores the original file content from a backup
+  - `--stdin` — custom formats via structured JSON on stdin (mutually exclusive with `--from`)
+- Pre-built adapters: `adapters/opencode/` (plugin.ts + hooks.json + README.md),
+  `adapters/claude-code/` (hooks.json + README.md), `adapters/cursor/` (rules.json
+  + README.md), `adapters/generic/` (README.md + example.sh)
+- Migration examples: `examples/migration/todo.md`, `progress.md`, `plan.json`
+- Migration tests (`tests/test_migration.py`): detect, checklist, table (done+evidence),
+  JSON plan, plain-text markers, unknown best-effort, no-goal fallback, stdin,
+  already-initialized refusal, force+backup, list-backups, restore, dry-run
+- `docs/MIGRATION.md` — detailed migration guide (formats, examples, warnings,
+  troubleshooting, custom format via `--stdin`)
+- Completed entries (`c`) are written with `src:agent` for done steps with evidence
+
+### Changed
+- `exists` artifact check now accepts directories (path existence, not just files) — `check` works on directory paths
+- Manifest hashing handles directories (no more spurious `Unreadable: <dir>` warnings)
+- `_migrate_parse` no longer treats a JSON object without plan keys as a best-effort step (it reports "no steps found")
+- `docs/MIGRATION.md` is the new detailed guide; root `MIGRATION.md` is now the legacy init-time path (PATH A/B/C), kept for backward compatibility
+- Engine version 1.1.2 → 1.2.0
+
+### Removed
+- (none)
+
 ## [1.1.2] — activation scaffolding
 
 ### Added

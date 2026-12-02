@@ -1,0 +1,43 @@
+{
+  "name": "progress-track-gate",
+  "version": "1.0.0",
+  "description": "progress-track hooks for Claude Code — session-start injection, pre-tool gating, post-tool tracking",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .agents/skills/progress-track/checkpoint.py brief --workspace . 2>/dev/null || true",
+            "description": "Re-read the record at session start — never trust conversation memory."
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|ApplyPatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -d .agent ] || { echo 'progress-track: run `checkpoint.py load` (or `brief`) first' && exit 2; }",
+            "description": "Refuse mutating tools until the engine has run this session."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|ApplyPatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'progress-track: one checkpoint per turn — finish this step (check before marking done) before moving on' 2>/dev/null || true",
+            "description": "Re-affirm the checkpoint cadence; does not block."
+          }
+        ]
+      }
+    ]
+  }
+}

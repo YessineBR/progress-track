@@ -6,7 +6,8 @@ description: >
   domain-agnostic (coding, design, video editing, copywriting, research),
   self-contained (pure-stdlib engine, no external tools, no network). Use at
   session start, or when the user says resume, status, progress, init, migrate,
-  checkpoint, or "where should I start". Never trusts conversation memory.
+  migrate my progress tracking, convert my plan, or "where should I start".
+  Never trusts conversation memory.
 license: MIT
 ---
 
@@ -59,6 +60,53 @@ load → brief → next → begin (paths) → check → finish → save
 ```
 
 Never skip the gate. A step marked `done` with only agent evidence is downgraded to `done_unverified`.
+
+## Migration protocol
+
+When the user asks to migrate from any existing progress tracking system —
+- "migrate my progress tracking"
+- "import my TODO.md"
+- "convert my plan to progress-track"
+- "migrate from my old system"
+- "use progress-track with my existing plan"
+
+the protocol is:
+
+1. Run: `checkpoint.py migrate --detect`
+2. Present candidates to the user — for each candidate the engine returns
+   `{path, format, confidence, preview}`:
+   > "Found 3 potential progress tracking files:
+   >  - TODO.md (markdown checklist, confidence 0.9)
+   >  - docs/progress.md (markdown table, confidence 0.9)
+   >  - plan.json (JSON plan, confidence 0.95)
+   >  Which should I migrate?"
+3. The user selects which to migrate.
+4. Run: `checkpoint.py migrate --from <file> --dry-run`
+5. Show the user what would be migrated — goal, steps, and warnings — then wait for confirmation.
+6. Run: `checkpoint.py migrate --from <file>`
+7. Report results and warnings (`migrated_steps`, `warnings`, `backup`) and continue with the normal protocol.
+
+Supported source formats — markdown checklists (`- [x] …`), markdown tables
+(step + status + evidence columns), JSON plans (`{goal, steps: [{id, desc, status, …}]}`),
+plain-text markers (`DONE: …` / `IN PROGRESS: …` / `TODO: …`), and anything else
+via best-effort parsing (one checkpoint per line, marked `pending`).
+
+Custom formats: parse the file yourself, emit structured JSON, and hand it to
+the engine — `checkpoint.py migrate --stdin < structured.json`.
+
+**Backward compatible.** `init --migrate-from <file>` remains the older,
+init-time path; `migrate --from <file>` is the dedicated migration command and
+is preferred when the user asks to migrate. `--dry-run` never writes; it shows
+goal, steps, and warnings. `--force` overwrites an existing state (the prior
+state is backed up to `.agent/backup/` first); otherwise migrate refuses and
+reports the existing state.
+
+Hard rules:
+
+- Migrations are `origin: "migrated"` — exec-safety requires `--confirm-migrated`.
+- `--to <file>` writes the migrated state to `<file>` (default: `.agent/cp.json`).
+- `--list-backups` lists backups; `--restore <backup>` restores the original
+  file content from a backup.
 
 ## Approval honesty
 
@@ -115,6 +163,14 @@ env.json      # runtime receipts
 - Exec safety: `test` specs and quality gates run only with `--allow-exec` AND policy `allow_exec`. Default: not permitted. Migrated steps (`origin: "migrated"`) require `--confirm-migrated`.
 - Never self-approve.
 - One checkpoint per turn; do not stop between checkpoints.
+- **NEVER skip load/brief at session start.**
+- **NEVER skip begin before work.**
+- **NEVER skip check before finish.**
+- **NEVER claim DONE without check passing.**
+- **ALWAYS re-run brief after compaction.**
+- **ALWAYS backup before migration** — the engine does this; never delete the original.
+- **ALWAYS show dry-run before actual migration.**
+- **ALWAYS report migration warnings** — no goal found, no evidence, unknown format, unknown dependencies.
 - When unsure, report the record and ask — do not paper over unresolvable mismatches.
 
 ## Verify queues

@@ -1,0 +1,9 @@
+{
+  "goal": "Ship release 1.0",
+  "steps": [
+    {"id": "c1", "desc": "Finish the changelog", "status": "done", "evidence": "CHANGELOG.md updated"},
+    {"id": "c2", "desc": "Tag the release", "status": "done", "evidence": "v1.0.0 tag pushed"},
+    {"id": "c3", "desc": "Update the README", "status": "pending"},
+    {"id": "c4", "desc": "Announce", "status": "pending"}
+  ]
+}
