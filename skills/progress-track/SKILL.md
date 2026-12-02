@@ -143,7 +143,7 @@ State files under `<workspace>/.agent/` (never in the skill folder):
 
 ```
 cp.json       # current state (compact)
-mf.json       # tracked-file manifest (scoped; size/mtime/hash + mode)
+mf.json       # tracked manifest (scoped; type/exists/mtime_ns/size/hash + mode)
 ev.log        # append-only evidence log (never deleted on restore)
 history/      # last 10 snapshots (oldest pruned) — restore target
 backup/       # corruption / migration / current-state backups

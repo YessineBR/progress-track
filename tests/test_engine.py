@@ -162,15 +162,15 @@ class TestManifest(Tmp):
         )
         self.assertTrue(save["ok"])
         mf_after = read_json(self.plugin.mf_file)
-        self.assertEqual(mf_after["a.txt"]["h"], mf_before["a.txt"]["h"])
-        self.assertEqual(mf_after["b.txt"]["h"], mf_before["b.txt"]["h"])
+        self.assertEqual(mf_after["a.txt"]["hash"], mf_before["a.txt"]["hash"])
+        self.assertEqual(mf_after["b.txt"]["hash"], mf_before["b.txt"]["hash"])
 
         # change b.txt -> re-hash with different hash
         (self.ws / "b.txt").write_text("changed!", encoding="utf-8")
         self.plugin.save(summary="progress2")
         mf_after2 = read_json(self.plugin.mf_file)
-        self.assertNotEqual(mf_after2["b.txt"]["h"], mf_before["b.txt"]["h"])
-        self.assertEqual(mf_after2["a.txt"]["h"], mf_before["a.txt"]["h"])
+        self.assertNotEqual(mf_after2["b.txt"]["hash"], mf_before["b.txt"]["hash"])
+        self.assertEqual(mf_after2["a.txt"]["hash"], mf_before["a.txt"]["hash"])
 
         # delete b.txt -> flagged Missing
         (self.ws / "b.txt").unlink()

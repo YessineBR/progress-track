@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.2.1] — directory-aware manifest system
+
+### Added
+- Directory paths are tracked with `type:"directory"`, `exists:true`, `mtime_ns`, and `hash:null` — no synthetic hash
+- Verification of directories is existence-based; `verify` results include `type`
+- Directory mtime (stored as ns-precision value) is the change indicator; mixed file/directory manifests supported
+- `doctor --repair` rebuilds the manifest to reflect current state (upgrades old manifests to include `type`)
+- Directory tests (`tests/test_manifest.py`)
+
+### Changed
+- Manifest entries no longer use `s`/`m`/`h` as primary keys; entries carry `type` / `exists` / `mtime_ns` / `size` / `hash` / `mode` (old manifests are normalized on load, defaulting to `type:"file"` — backward compatible)
+- Directories are no longer reported as `Missing`/`Unreadable` (existence via `is_dir()` now)
+- `verify` for directories includes `type:"directory"` and compares existence (mtime_ns for change detection)
+- Engine version 1.2.0 → 1.2.1
+
+### Removed
+- Synthetic `dir:<size>:<epoch>` hash for directories (now `hash:null`)
+
 ## [1.2.0] — universal checkpoint skill with pre-built adapters and migration
 
 ### Added

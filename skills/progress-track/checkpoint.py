@@ -49,7 +49,7 @@ import sys
 import time
 from pathlib import Path
 
-ENGINE_VERSION = "1.2.0"
+ENGINE_VERSION = "1.2.1"
 SCHEMA = 2
 DEFAULT_POLICY = {
     "auto": True,
@@ -1431,16 +1431,31 @@ class CheckpointPlugin:
         for k, v in obj.items():
             if not isinstance(k, str) or not isinstance(v, dict):
                 continue
-            s = v.get("s")
-            if not isinstance(s, (int, float)):
-                continue
-            out[k] = {
-                "s": s,
-                "m": v.get("m"),
-                "h": v.get("h") if isinstance(v.get("h"), str) else None,
+            out[k] = self._normalize_manifest_entry(v)
+        return out, None
+
+    def _normalize_manifest_entry(self, v):
+        # new format (with type)
+        t = v.get("type")
+        if t in ("file", "directory"):
+            return {
+                "type": t,
+                "exists": bool(v.get("exists", True)),
+                "mtime_ns": v.get("mtime_ns") if isinstance(v.get("mtime_ns"), int) else None,
+                "size": v.get("size") if isinstance(v.get("size"), int) else None,
+                "hash": v.get("hash") if isinstance(v.get("hash"), str) else None,
                 "mode": v.get("mode") if isinstance(v.get("mode"), str) else "full",
             }
-        return out, None
+        # legacy format: {s, m, h, mode} — no type field; default to file
+        m = v.get("m")
+        return {
+            "type": "file",
+            "exists": True,
+            "mtime_ns": int(m * 1e9) if isinstance(m, (int, float)) else None,
+            "size": v.get("s") if isinstance(v.get("s"), int) else None,
+            "hash": v.get("h") if isinstance(v.get("h"), str) else None,
+            "mode": v.get("mode") if isinstance(v.get("mode"), str) else "full",
+        }
 
     # -- manifest helpers ──────────────────────────────────────────────
 
@@ -1488,11 +1503,15 @@ class CheckpointPlugin:
             root_rel = Path(root).relative_to(self.workspace)
             if str(root_rel) != "." and self._is_ignored(root_rel.as_posix()):
                 continue
+            parts = [str(p) for p in root_rel.parts] if str(root_rel) != "." else []
+            for n in dirs:
+                rel = Path(*parts, n).as_posix() if parts else Path(n).as_posix()
+                if not self._is_ignored(rel):
+                    files.append(rel)
             for n in names:
                 full = Path(root) / n
                 if not full.is_file() and not full.is_symlink():
                     continue
-                parts = [str(p) for p in root_rel.parts] if str(root_rel) != "." else []
                 rel = Path(*parts, n).as_posix() if parts else Path(n).as_posix()
                 if not self._is_ignored(rel):
                     files.append(rel)
@@ -1524,7 +1543,7 @@ class CheckpointPlugin:
         policy = policy or DEFAULT_POLICY
         big = (policy or {}).get("big_file_mb", DEFAULT_POLICY["big_file_mb"])
         if Path(path).is_dir():
-            return "dir:%s:%s" % (os.path.getsize(path), int(os.path.getmtime(path))), "full"
+            return None, "full"
         size = os.path.getsize(path)
         if not deep and size > big * 1024 * 1024:
             return _hash_sampled(path), "sampled"
@@ -1544,38 +1563,64 @@ class CheckpointPlugin:
             try:
                 st = full.stat()
             except Exception:
-                entries[rel] = {"s": None, "m": None, "h": None, "mode": "full"}
+                prev = store.get(rel)
+                entries[rel] = {
+                    "type": (prev or {}).get("type") or "file",
+                    "exists": False,
+                    "mtime_ns": None,
+                    "size": None,
+                    "hash": None,
+                    "mode": "full",
+                }
                 warnings.append("Unreadable: " + rel)
                 continue
+            ns = int(st.st_mtime * 1e9)
+            if full.is_dir():
+                prev = store.get(rel)
+                reuse = prev is not None and prev.get("exists") is not False and prev.get("mtime_ns") == ns
+                entries[rel] = {
+                    "type": "directory", "exists": True, "mtime_ns": ns,
+                    "size": None, "hash": None, "mode": "full",
+                }
+                if prev is not None and not reuse:
+                    warnings.append("Changed: " + rel)
+                continue
             prev = store.get(rel)
-            if prev is not None and st.st_size == prev["s"] and int(st.st_mtime) == int(prev.get("m") or 0) and prev.get("h"):
+            reuse = (prev is not None and prev.get("exists") is not False
+                     and prev.get("size") == st.st_size and prev.get("mtime_ns") == ns
+                     and prev.get("hash"))
+            if reuse:
                 if prev.get("mode") == "legacy":
                     h = _hash_full(full)
-                    entries[rel] = {"s": st.st_size, "m": st.st_mtime, "h": h, "mode": "full"}
+                    entries[rel] = {"type": "file", "exists": True, "mtime_ns": ns, "size": st.st_size, "hash": h, "mode": "full"}
                     continue
                 if not deep and prev.get("mode") == "sampled":
-                    entries[rel] = {"s": prev["s"], "m": prev.get("m"), "h": prev.get("h"), "mode": "sampled"}
+                    entries[rel] = {"type": "file", "exists": True, "mtime_ns": ns, "size": st.st_size, "hash": prev.get("hash"), "mode": "sampled"}
                     continue
-                if not deep and prev.get("mode") == "full":
-                    entries[rel] = {"s": prev["s"], "m": prev.get("m"), "h": prev.get("h"), "mode": "full"}
-                    continue
-                h, mode = self._hash_file(full, deep=deep, policy=policy)
-                entries[rel] = {"s": st.st_size, "m": st.st_mtime, "h": h, "mode": mode}
+                entries[rel] = {"type": "file", "exists": True, "mtime_ns": ns, "size": st.st_size, "hash": prev.get("hash"), "mode": "full"}
                 continue
             try:
                 h, mode = self._hash_file(full, deep=deep, policy=policy)
             except Exception:
                 warnings.append("Unreadable: " + rel)
-                entries[rel] = {"s": st.st_size, "m": st.st_mtime, "h": None, "mode": "full"}
+                entries[rel] = {"type": "file", "exists": True, "mtime_ns": ns, "size": st.st_size, "hash": None, "mode": "full"}
                 continue
-            entries[rel] = {"s": st.st_size, "m": st.st_mtime, "h": h, "mode": mode}
+            entries[rel] = {"type": "file", "exists": True, "mtime_ns": ns, "size": st.st_size, "hash": h, "mode": mode}
             if prev is not None:
                 warnings.append("Changed: " + rel)
         for rel in store:
             if rel in entries:
                 continue
-            if not (self.workspace / rel).is_file():
-                entries[rel] = {"s": store[rel]["s"], "m": store[rel].get("m"), "h": store[rel].get("h"), "mode": store[rel].get("mode", "legacy")}
+            if not (self.workspace / rel).is_file() and not (self.workspace / rel).is_dir():
+                prev = store[rel]
+                entries[rel] = {
+                    "type": prev.get("type") if isinstance(prev, dict) and prev.get("type") in ("file", "directory") else "file",
+                    "exists": False,
+                    "mtime_ns": None,
+                    "size": None,
+                    "hash": None,
+                    "mode": "full",
+                }
                 warnings.append("Missing: " + rel)
         return entries, warnings
 
@@ -2309,7 +2354,7 @@ class CheckpointPlugin:
         warnings = []
         for rel in sorted(store.keys()):
             full = self.workspace / rel
-            if not full.is_file():
+            if not full.is_file() and not full.is_dir():
                 warnings.append("Missing: " + rel)
                 continue
             try:
@@ -2318,14 +2363,21 @@ class CheckpointPlugin:
                 warnings.append("Missing: " + rel)
                 continue
             prev = store[rel]
-            if st.st_size == prev["s"] and int(st.st_mtime) == int(prev.get("m") or 0):
+            ns = int(st.st_mtime * 1e9)
+            if full.is_dir():
+                if prev is not None and prev.get("exists") is not False and prev.get("mtime_ns") == ns:
+                    continue
+                warnings.append("Changed: " + rel)
+                continue
+            if (prev is not None and prev.get("exists") is not False
+                    and st.st_size == prev.get("size") and ns == prev.get("mtime_ns")):
                 continue
             try:
                 h, mode = self._hash_file(full, deep=True)
             except Exception:
                 warnings.append("Changed: " + rel)
                 continue
-            if h != prev.get("h"):
+            if h != (prev.get("hash") if prev else None):
                 warnings.append("Changed: " + rel)
         return warnings
 
@@ -2420,16 +2472,27 @@ class CheckpointPlugin:
         for rel in paths:
             full = self.workspace / rel
             entry = store.get(rel)
-            if not full.is_file():
+            if not full.is_file() and not full.is_dir():
                 results.append({
-                    "path": rel, "exists": False, "size": None,
+                    "path": rel, "type": (entry or {}).get("type", "file"), "exists": False, "size": None,
                     "mtime": None, "hash": None, "matches_manifest": False,
                 })
                 continue
             st = full.stat()
-            reuse = entry is not None and st.st_size == entry["s"] and int(st.st_mtime) == int(entry.get("m") or 0) and entry.get("h") and entry.get("mode") != "legacy"
+            ns = int(st.st_mtime * 1e9)
+            if full.is_dir():
+                matches = True
+                if entry is not None:
+                    if entry.get("exists") is False or entry.get("mtime_ns") is not None and ns != entry.get("mtime_ns"):
+                        matches = False
+                results.append({
+                    "path": rel, "type": "directory", "exists": True, "size": None,
+                    "mtime": st.st_mtime, "hash": None, "matches_manifest": matches,
+                })
+                continue
+            reuse = entry is not None and entry.get("exists") is not False and entry.get("size") == st.st_size and ns == entry.get("mtime_ns") and entry.get("hash") and entry.get("mode") != "legacy"
             if reuse:
-                h = entry.get("h")
+                h = entry.get("hash")
             else:
                 try:
                     h, mode = self._hash_file(full, deep=deep)
@@ -2437,12 +2500,12 @@ class CheckpointPlugin:
                     h = None
             matches = True
             if entry is not None:
-                if st.st_size != entry["s"] or int(st.st_mtime) != int(entry.get("m") or 0):
-                    matches = h is not None and h == entry.get("h")
-                elif h != entry.get("h"):
+                if st.st_size != entry.get("size") or ns != entry.get("mtime_ns"):
+                    matches = h is not None and h == entry.get("hash")
+                elif h != entry.get("hash"):
                     matches = False
             results.append({
-                "path": rel, "exists": True, "size": st.st_size,
+                "path": rel, "type": "file", "exists": True, "size": st.st_size,
                 "mtime": st.st_mtime, "hash": h, "matches_manifest": matches,
             })
         ok = all(r["exists"] and r["matches_manifest"] for r in results)
@@ -3223,6 +3286,16 @@ class CheckpointPlugin:
             self._write_cp(state)
             self._snapshot_history(state)
             self._write_env_json()
+            # rebuild the manifest to reflect current state
+            try:
+                store2, _ = self._load_manifest()
+                entries, mf_warnings = self._build_manifest(state=state, store=store2, policy=(state or {}).get("pol"))
+                _atomic_write_json(self.mf_file, entries)
+                for w in mf_warnings:
+                    if w not in warnings:
+                        warnings.append(w)
+            except Exception as e:
+                warnings.append("manifest rebuild failed: %s" % e)
             return {"ok": True, "repaired": True, "warnings": warnings,
                     "errors": errors, "notes": ["plan normalized; corrupt file preserved"] if kind == "corrupt" else []}
         return {"ok": not errors, "warnings": warnings, "errors": errors, "repaired": False}
