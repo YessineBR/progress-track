@@ -1,8 +1,9 @@
 # Architecture
 
-One file, pure stdlib, no network, no third-party dependencies:
-`skills/progress-track/checkpoint.py`. It is the source of truth for long-term
-plan state and travels inside the skill bundle.
+Modular package, pure stdlib, no network, no third-party dependencies:
+`skills/progress-track/progress_track/` (the engine) with `checkpoint.py` as its
+thin CLI entry point. The engine is the source of truth for long-term plan
+state and travels inside the skill bundle.
 
 ## State layout (per project workspace)
 

@@ -3,7 +3,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import shutil
 import shlex
 import subprocess
@@ -15,12 +14,10 @@ from pathlib import Path
 from . import evidence, io, lock, manifest, metrics, migration_commands as migration, schema
 from .constants import (
     DEFAULT_POLICY,
-    GENESIS,
     MAX_HISTORY,
     OLD_RECORDS,
     SCHEMA,
     VALID_STATUSES,
-    VALID_SPEC_TYPES,
     _INSTALL_HARNESSES,
     _RULE_MARK_END,
     _RULE_MARK_START,
@@ -78,16 +75,6 @@ def _install_rules(workspace, harness="opencode", global_scope=False):
         return result
 
     exists = target.is_file()
-    backup_path = None
-    if exists:
-        try:
-            backup_path = target.parent / (target.name + ".bak")
-            shutil.copy2(target, backup_path)
-            result["backup"] = str(backup_path)
-        except Exception as e:
-            result["error"] = "backup failed: " + str(e)
-            return result
-
     existing = ""
     if exists:
         try:
@@ -106,6 +93,16 @@ def _install_rules(workspace, harness="opencode", global_scope=False):
         if n_start != 1 or n_end != 1 or existing.find(_RULE_MARK_START) > existing.find(_RULE_MARK_END):
             result["w"].append("markers present but unbalanced — left untouched")
         return result
+
+    backup_path = None
+    if exists:
+        try:
+            backup_path = target.parent / (target.name + ".bak")
+            shutil.copy2(target, backup_path)
+            result["backup"] = str(backup_path)
+        except Exception as e:
+            result["error"] = "backup failed: " + str(e)
+            return result
 
     new_text = existing
     if new_text.strip() and not new_text.endswith(chr(10)):
@@ -394,7 +391,12 @@ class CheckpointPlugin:
     def _snapshot_history(self, state):
         try:
             self.history_dir.mkdir(parents=True, exist_ok=True)
-            name = "%d.json" % int(time.time() * 1000)
+            base = "%d" % int(time.time() * 1000)
+            name = "%s.json" % base
+            suffix = 0
+            while (self.history_dir / name).exists():
+                suffix += 1
+                name = "%s_%06d.json" % (base, suffix)
             try:
                 store = self._load_manifest()[0] or {}
             except Exception:
@@ -1225,10 +1227,7 @@ class CheckpointPlugin:
                         elif op == "<=":
                             ok = actual is not None and value is not None and actual <= value
                         elif op == "==":
-                            if isinstance(actual, bool) or isinstance(value, bool):
-                                ok = actual == value
-                            else:
-                                ok = actual == value
+                            ok = actual == value
                         elif op == "!=":
                             ok = actual != value
                         elif op == ">":
@@ -1563,7 +1562,6 @@ class CheckpointPlugin:
                 try:
                     shutil.rmtree(lock)
                     lock.mkdir(parents=False, exist_ok=False)
-                    session_lock = {"acquired": True, "warning": None, "stale_broken": True}
                     # our own finally will rmtree this dir — leave the lock dir in place
                     (lock / "lock.json").write_text(json.dumps({
                         "owner": io._owner_id(), "pid": os.getpid(), "command": "doctor",

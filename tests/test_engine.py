@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -345,6 +347,20 @@ class TestDomainAgnostic(Tmp):
         self.assertTrue(v["paths"][0]["exists"])
         v = p2.verify(paths=["copy.md"])
         self.assertEqual(v["paths"][0]["size"], len("one two three " * 150))
+
+
+class TestHistorySnapshotUniqueness(Tmp):
+    """Same-millisecond saves must never overwrite a history snapshot."""
+
+    def test_same_ms_snapshots_do_not_overwrite(self):
+        self.plugin.init(goal="G", plan=[{"id": "c1", "d": "D", "s": "pending"}])
+        with mock.patch.object(time, "time", return_value=1790000000.0):
+            self.plugin.save(plan=[{"id": "c1", "d": "D", "s": "pending"}])
+            self.plugin.save(plan=[{"id": "c1", "d": "D", "s": "pending"}])
+        names = sorted(p.name for p in self.plugin.history_dir.glob("*.json"))
+        self.assertEqual(len(names), len(set(names)), "history names collided")
+        # init snapshot + two save snapshots must all be present
+        self.assertGreaterEqual(len(names), 3)
 
 
 if __name__ == "__main__":

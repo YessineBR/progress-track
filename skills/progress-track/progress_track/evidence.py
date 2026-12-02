@@ -53,6 +53,16 @@ def redact_payload(payload):
 
 def next_seq(text):
     n = len([l for l in text.splitlines() if l.strip()])
+    max_seq = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        entry = parse_line(line)
+        if entry is not None and isinstance(entry.get("seq"), int) and entry["seq"] > 0:
+            if max_seq is None or entry["seq"] > max_seq:
+                max_seq = entry["seq"]
+    if max_seq is not None:
+        return max_seq + 1
     return n + 1
 
 

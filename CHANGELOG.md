@@ -1,14 +1,23 @@
 # Changelog
 
-## [Unreleased] — modular package structure (internal refactor, no version bump)
+## [1.2.2] — modular package structure + audit fixes
 
 ### Changed
 - `skills/progress-track/checkpoint.py` is now a thin launcher; all engine logic lives in the `progress_track/` package
 - `checkpoint.py` split into: `engine.py` (CheckpointPlugin class), `migration.py` (format parsers), `migration_commands.py` (migrate command + backup helpers), `manifest.py` (hashing, tracking, ignore rules, directories), `evidence.py` (ev.log, sequence refs, redaction, hash chain, output caps), `metrics.py` (dimension/duration/text metrics), `schema.py` (schema definitions, v1→v2 migration, validation), `lock.py` (os.mkdir lock, heartbeat, stale detection, CAS helpers), `cli.py` (argparse + dispatch + JSON output), `io.py` (atomic writes, workspace discovery, JSON read/write), `constants.py` (policies, field names, version strings)
-- Launcher imports `progress_track.cli` instead of holding all logic; `progress_track/__init__.py` exports `CheckpointPlugin` and `__version__` (= `ENGINE_VERSION`)
+- Launcher imports `progress_track.cli` (thin entry point) and re-exports `CheckpointPlugin` for the `examples/` import path; `progress_track/__init__.py` exports `CheckpointPlugin` and `__version__` (= `ENGINE_VERSION`)
+
+### Fixed
+- `next_seq` computes `max(seq) + 1` over parsed lines instead of counting lines — no longer collides on gaps in `ev.log`
+- history snapshot filenames are unique on same-millisecond saves (`_000001.json` uniquifier suffix)
+- `install-rules` no longer overwrites the pre-install `.bak` on already-present runs; backup is written only when an append/creation is actually going to happen
+- `checkpoint.py` re-exports `CheckpointPlugin` so the documented example (`examples/harness_integration.py`) imports cleanly
+
+### Removed
+- dead imports (`re`, `GENESIS`, `VALID_SPEC_TYPES`) and the dead `session_lock` local in doctor's force-stale-lock path
 
 ### Notes
-- No behavioral change: CLI contract, JSON output format, `.agent/` layout and schema all identical; all 134 existing tests pass after import-path updates (`from progress_track import CheckpointPlugin`)
+- No external behavior change: CLI contract, JSON output format, `.agent/` layout and schema all identical; all tests pass
 
 
 ## [1.2.1] — directory-aware manifest system

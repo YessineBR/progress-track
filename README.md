@@ -114,7 +114,7 @@ and troubleshooting.
 ## What's in the box
 
 - `skills/progress-track/SKILL.md` — the skill (spec-compliant, full protocol)
-- `skills/progress-track/checkpoint.py` — the engine (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / history / evidence / install-rules / migrate)
+- `skills/progress-track/checkpoint.py` — the CLI entry point (thin launcher). The engine lives in `progress_track/` (init / brief / load / save / verify / status / check / approve / begin / reconcile / finish / next / block / unblock / track / untrack / doctor / restore / diff / history / evidence / install-rules / migrate)
 - `skills/progress-track/adapters/` — pre-built adapters (opencode / claude-code / cursor / generic) + per-harness always-on rule snippets (AGENTS.md / CLAUDE.md / cursorrules)
 - `tests/` — stdlib unittest suite (activation + hardening + migration), no deps
 - `examples/` — one example per domain + migration examples (markdown checklist / table / JSON plan) + a harness integration gate + an OpenCode plugin example
